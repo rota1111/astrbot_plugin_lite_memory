@@ -1,0 +1,10 @@
+{
+  "enabled": {"description": "启用三层共享记忆", "type": "bool", "default": true},
+  "summary_provider_id": {"description": "每日/每周整理模型 ID", "type": "string", "default": "deepseek/deepseek-flash"},
+  "capture_bot": {"description": "保存 Bot 普通文本回复（不保存思考或工具结果）", "type": "bool", "default": true},
+  "automatic_jobs": {"description": "每日03:00中期提炼、每周一04:00长期整理；启动后补跑", "type": "bool", "default": true},
+  "max_batches_per_run": {"description": "每轮后台任务最多批次（每小时检查积压）", "type": "int", "default": 8},
+  "batch_input_chars": {"description": "每批整理输入资料字符预算", "type": "int", "default": 12000},
+  "recall_limit": {"description": "每轮召回条数上限", "type": "int", "default": 6},
+  "context_chars": {"description": "记忆注入字符预算", "type": "int", "default": 1500}
+}
