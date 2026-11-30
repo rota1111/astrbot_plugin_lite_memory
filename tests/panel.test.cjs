@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const {parseHTML} = require('linkedom');
-const html = fs.readFileSync('pages/记忆管理/index.html', 'utf8');
+const html = fs.readFileSync('pages/memory/index.html', 'utf8');
 const script = html.split('<script>').at(-1).split('</script>')[0];
 const tick = () => new Promise(resolve => setTimeout(resolve, 20));
 async function run() {
