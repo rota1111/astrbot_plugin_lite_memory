@@ -30,7 +30,7 @@ https://github.com/rota1111/astrbot_plugin_lite_memory
 
 这里填写的是 **AstrBot 提供商 ID**，必须对应自己已配置的模型。聊天模型不能代替 Embedding 模型；例如提供商 ID 为 `openai_embedding`，不代表必须使用 OpenAI 服务。
 
-完成配置后，通过 `/记忆 状态` 检查模型、索引及压缩监听状态。已有未整理原话可执行 `/记忆 整理`。
+完成配置后，通过 `/memory status` 检查模型、索引及压缩监听状态。已有未整理原话可执行 `/memory extract`。
 
 已在 **AstrBot 4.29.4** 验证自动压缩监听。插件通过上下文管理器桥接检测压缩与轮数截断，不修改 AstrBot 文件。其他版本或外部 Agent 的兼容性需实际确认；监听不可用时仍可手动整理。
 
@@ -67,7 +67,7 @@ https://github.com/rota1111/astrbot_plugin_lite_memory
 
 中期强度达到 **80**，且得到至少 **两个不同日期** 的本人用户证据支持时，自动转为长期，强度设为 80，无需额外模型审核。临时状态、过期安排和未解决冲突不能自动晋升。
 
-用户明确要求“长期记住”，并有可核对的原话，或管理员使用 `/记忆 记住`，也可直接建立普通长期记忆。永久免衰减需使用管理员命令。
+用户明确要求“长期记住”，并有可核对的原话，或管理员使用 `/memory remember`，也可直接建立普通长期记忆。永久免衰减需使用管理员命令。
 
 ### 归档与遗忘
 
@@ -116,16 +116,16 @@ https://github.com/rota1111/astrbot_plugin_lite_memory
 以下命令仅管理员可用：
 
 ```text
-/记忆 状态                  查看记忆、队列、索引和模型用量
-/记忆 查看 饮食              语义查询有效记忆
-/记忆 历史 古诗推送          查询包含归档记录的历史记忆
-/记忆 原话 香菜              按关键词查看原话
-/记忆 记住 我不吃香菜        建立普通长期记忆
-/记忆 永久记住 不要叫我鱼片  建立免衰减记忆
-/记忆 修改 12 我现在吃香菜了  替代指定记忆
-/记忆 忘记 12                主动忘记指定记忆
-/记忆 整理                   将未整理原话入队并提炼
-/记忆 索引                   补算一批向量，剩余由后台继续
+/memory status                  查看记忆、队列、索引和模型用量
+/memory recall 饮食              语义查询有效记忆
+/memory history 古诗推送          查询包含归档记录的历史记忆
+/memory sources 香菜              按关键词查看原话
+/memory remember 我不吃香菜        建立普通长期记忆
+/memory pin 不要叫我鱼片  建立免衰减记忆
+/memory edit 12 我现在吃香菜了  替代指定记忆
+/memory forget 12                主动忘记指定记忆
+/memory extract                   将未整理原话入队并提炼
+/memory index                   补算一批向量，剩余由后台继续
 ```
 
 Bot 可使用两个只读工具：`lite_memory_recall` 查询记忆，`lite_memory_sources` 查看原话。查询工具不负责修改或保存记忆。
@@ -135,7 +135,7 @@ Bot 可使用两个只读工具：`lite_memory_recall` 查询记忆，`lite_memo
 数据库位于：
 
 ```text
-data/plugin_data/astrbot_plugin_lite_memory/记忆.sqlite3
+data/plugin_data/astrbot_plugin_lite_memory/memory.sqlite3
 ```
 
 SQLite 保存原话、记忆、证据、强度、处理队列、向量和模型用量。备份时应使用 SQLite 在线备份，或先停止 Bot 再复制数据库。升级前建议保留数据库及插件配置备份。
