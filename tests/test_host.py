@@ -43,7 +43,7 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         await self.plugin.terminate();self.tmp.cleanup()
 
     async def remember(self):
-        return [x async for x in self.plugin._command(Event('/记忆 记住 不吃香菜'))]
+        return [x async for x in self.plugin._command(Event('/memory 记住 不吃香菜'))]
 
     async def test_admin_command_and_cross_session_semantic_injection(self):
         self.assertIn('初始强度80',(await self.remember())[0])
@@ -53,7 +53,7 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('不吃香菜',req.system_prompt);self.assertEqual(req.contexts,[])
 
     async def test_non_admin_cannot_modify(self):
-        output=[x async for x in self.plugin._command(Event('/记忆 记住 不吃香菜',admin=False))]
+        output=[x async for x in self.plugin._command(Event('/memory 记住 不吃香菜',admin=False))]
         self.assertIn('仅限管理员',output[0]);self.assertEqual(self.plugin.store.status()['memories'],[])
 
     async def test_capture_dedup_no_automatic_extraction_until_compression(self):
@@ -67,7 +67,7 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_forget_removes_tool_and_raw_visibility(self):
         await self.remember();await self.plugin.semantic.index()
-        _=[x async for x in self.plugin._command(Event('/记忆 忘记 1',mid='2'))]
+        _=[x async for x in self.plugin._command(Event('/memory 忘记 1',mid='2'))]
         self.assertIn('no_match',await self.plugin.recall(Event(),'晚饭吃什么',True))
         self.assertEqual(await self.plugin.sources(Event(),'香菜'),'[]')
 
