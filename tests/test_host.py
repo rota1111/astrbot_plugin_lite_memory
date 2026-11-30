@@ -34,11 +34,11 @@ class Embed:
 class HostTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         root=Path(__file__).resolve().parents[2];sys.path.insert(0,str(root))
-        from astrbot_plugin_lite_memory.main import ThreeMemory,StarTools
+        from astrbot_plugin_lite_memory.main import LiteMemory,StarTools
         self.tmp=tempfile.TemporaryDirectory()
         context=SimpleNamespace(get_provider_by_id=lambda _:Embed())
         with patch.object(StarTools,'get_data_dir',return_value=Path(self.tmp.name)):
-            self.plugin=ThreeMemory(context,{'automatic_jobs':False,'embedding_provider_id':'fake'})
+            self.plugin=LiteMemory(context,{'automatic_jobs':False,'embedding_provider_id':'fake'})
     async def asyncTearDown(self):
         await self.plugin.terminate();self.tmp.cleanup()
 
@@ -68,8 +68,24 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
     async def test_forget_removes_tool_and_raw_visibility(self):
         await self.remember();await self.plugin.semantic.index()
         _=[x async for x in self.plugin._command(Event('/记忆 忘记 1',mid='2'))]
-        self.assertIn('未获得',await self.plugin.recall(Event(),'晚饭吃什么',True))
+        self.assertIn('no_match',await self.plugin.recall(Event(),'晚饭吃什么',True))
         self.assertEqual(await self.plugin.sources(Event(),'香菜'),'[]')
+
+    async def test_tool_reports_no_match_timeout_unavailable_and_index_not_ready(self):
+        import json
+        from astrbot_plugin_lite_memory.semantic import IndexNotReady
+        async def empty(*args,**kwargs):return []
+        self.plugin.semantic.search=empty
+        self.assertEqual(json.loads(await self.plugin.recall(Event(),'食物'))['status'],'no_match')
+        for error,status in [(asyncio.TimeoutError(),'timeout'),(IndexNotReady(),'index_not_ready'),(RuntimeError(),'unavailable')]:
+            async def fail(*args,**kwargs):raise error
+            self.plugin.semantic.search=fail
+            self.assertEqual(json.loads(await self.plugin.recall(Event(),'食物'))['status'],status)
+
+    async def test_identity_uses_stable_instance_not_adapter_type(self):
+        event=Event(session='napcat:FriendMessage:1')
+        event.get_platform_name=lambda:'aiocqhttp'
+        self.assertEqual(self.plugin.identity(event)[0],'napcat:user:1')
 
     async def test_embedding_failure_preserves_core_and_chat(self):
         await self.remember()

@@ -13,7 +13,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from store import Store,stamp
 from engine import Engine,context_text
 from policy import policy
-from semantic import Semantic,unit
+from semantic import Semantic,unit,IndexNotReady,namespace
 
 NOW=datetime(2026,11,30,8,tzinfo=timezone.utc)
 
@@ -189,6 +189,23 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.row(2)['state'],'archived');self.assertEqual(self.row(3)['state'],'forgotten')
         self.assertEqual(self.row()['expires'],'2027-01-01T00:00:00+00:00')
 
+    def test_stable_subject_migration_preserves_vectors_and_forget_tombstone(self):
+        sid=self.s.capture('alias','user','aiocqhttp:user:123','A','napcat:FriendMessage:123','测试属性',NOW)
+        mid=self.s.manual('aiocqhttp:user:123','测试属性',sid,now=NOW)
+        row=dict(self.s.db.execute('SELECT * FROM memories WHERE id=?',(mid,)).fetchone())
+        self.s.save_vector(row,'test-space',[1.,0.])
+        with self.s.tx() as db:db.execute("DELETE FROM meta WHERE key='stable_subjects_v1'")
+        self.s.close();self.s=Store(self.path)
+        self.assertEqual(self.row(mid)['subject'],'napcat:user:123')
+        self.assertEqual(self.s.db.execute('SELECT subject FROM messages WHERE id=?',(sid,)).fetchone()[0],'napcat:user:123')
+        self.assertTrue(self.s.vector_search('test-space',[1.,0.],now=NOW,subject='napcat:user:123'))
+        self.assertTrue(Path(str(self.path)+'.pre-v021.sqlite3').exists())
+        self.s.forget(mid)
+        with self.s.tx() as db:db.execute("DELETE FROM meta WHERE key='stable_subjects_v1'")
+        self.s.close();self.s=Store(self.path)
+        self.assertEqual(self.row(mid)['state'],'forgotten')
+        self.assertFalse(self.s.vector_search('test-space',[1.,0.],now=NOW,historical=True))
+
     def test_invalid_policy_rejected(self):
         for config in ({'long_initial':101},{'mid_decay_per_day':-1},{'promotion_min_days':1},{'mid_initial':float('nan')}):
             with self.assertRaises(ValueError):policy(config)
@@ -219,9 +236,13 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         class Slow:
             provider_config={'id':'test','embedding_model':'slow'}
             async def get_embedding(self,text):await asyncio.sleep(.2);return [1.,0.]
+        sid=self.s.capture('a','user','user:1','A','chat','测试记忆')
+        mid=self.s.manual('user:1','测试记忆',sid)
+        row=dict(self.s.db.execute('SELECT * FROM memories WHERE id=?',(mid,)).fetchone())
+        self.s.save_vector(row,namespace(Slow()),[1.,0.])
         semantic=Semantic(self.s,lambda:Slow(),{'retrieval_timeout':.01})
         with self.assertRaises(asyncio.TimeoutError):await semantic.search('晚饭吃什么')
-        self.assertEqual(self.s.status()['messages'],0)
+        self.assertEqual(self.s.status()['messages'],1)
 
     async def test_semantic_index_and_cross_word_recall(self):
         sid=self.s.capture('a','user','user:1','A','chat','我不吃香菜')
@@ -235,7 +256,8 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[0]['content'],'不吃香菜')
         # Provider model changes invalidate the index without exposing old vectors.
         Embed.provider_config={'id':'test','embedding_model':'v2'}
-        self.assertFalse(await semantic.search('晚饭吃什么'));self.assertEqual(await semantic.index(),1)
+        with self.assertRaises(IndexNotReady):await semantic.search('晚饭吃什么')
+        self.assertEqual(await semantic.index(),1)
 
     async def test_bad_vectors_rejected(self):
         for v in ([],[0.,0.],[float('nan')],[True]):

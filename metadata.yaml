@@ -1,6 +1,6 @@
 name: astrbot_plugin_lite_memory
-display_name: 三层共享记忆
+display_name: 轻量记忆插件
 desc: 压缩触发中期提炼、强度衰减与自动长期晋升、全局共享语义检索。
-version: v0.2.0
+version: v0.3.0
 author: rota
 repo: https://github.com/rota1111/astrbot_plugin_lite_memory

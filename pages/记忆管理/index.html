@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>轻量记忆插件 · 记忆管理</title>
+<script src="/api/plugin/page/bridge-sdk.js"></script>
+<style>
+:root{--bg:#f5f7fa;--card:#fff;--text:#1d2939;--muted:#667085;--line:#e4e9ef;--accent:#087e83;--soft:#e8f5f3;--danger:#b42318;--shadow:0 12px 40px #1d293917;color-scheme:light}
+[data-theme=dark]{--bg:#111820;--card:#1a242f;--text:#e6edf5;--muted:#a6b3c4;--line:#344352;--accent:#67d1cb;--soft:#183f40;--danger:#ffb4ab;--shadow:0 12px 40px #0005;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}button,input,select{font:inherit}button{cursor:pointer}button:disabled{cursor:default;opacity:.45}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:3px}main{max-width:1200px;margin:auto;padding:32px 24px}header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}h1{font-size:25px;margin:0 0 5px;letter-spacing:.01em}p{margin:0}.muted{color:var(--muted)}.button{border:1px solid var(--line);border-radius:9px;padding:8px 15px;background:var(--card);color:var(--text)}.button:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.metric{background:var(--card);color:var(--text);text-align:left;padding:19px 22px;border:1px solid var(--line);border-radius:13px;position:relative}.metric[aria-selected=true]{border:2px solid var(--accent);padding:18px 21px;background:var(--soft)}.metric strong{display:block;font-size:30px;line-height:1.4;margin:5px 0}.metric small{color:var(--muted)}.health{margin:17px 0 22px;display:flex;flex-wrap:wrap;gap:7px 18px;font-size:12px;color:var(--muted)}.health span:before{content:"·";padding-right:7px}.panel{background:var(--card);border:1px solid var(--line);border-radius:13px;overflow:hidden}.filters{padding:18px;display:grid;grid-template-columns:minmax(150px,2fr) minmax(110px,1fr) minmax(120px,1fr);gap:14px;border-bottom:1px solid var(--line)}label{display:block;font-size:12px;color:var(--muted)}input,select{width:100%;margin-top:5px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text);padding:9px 10px;min-height:40px}.table-scroll{overflow-x:auto;min-height:210px}table{border-collapse:collapse;width:100%;text-align:left;table-layout:fixed}th{font-size:12px;font-weight:500;color:var(--muted);background:var(--bg)}th,td{padding:14px 16px;border-bottom:1px solid var(--line);vertical-align:top}th:nth-child(1){width:155px}th:nth-child(2){width:auto}th:nth-child(3){width:125px}th:nth-child(4){width:155px}th:nth-child(5){width:76px}.identity{font-size:12px;color:var(--muted);word-break:break-all}.preview{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;white-space:pre-line;overflow-wrap:anywhere}.pill{display:inline-block;font-size:11px;padding:2px 8px;border-radius:20px;background:var(--bg);border:1px solid var(--line);white-space:nowrap}.pill.active{background:var(--soft);color:var(--accent);border-color:transparent}.strength{font-size:12px;margin-top:6px;color:var(--muted)}progress{display:block;appearance:none;width:85px;height:4px;border:0;border-radius:4px;margin-top:5px;background:var(--line)}progress::-webkit-progress-bar{background:var(--line);border-radius:4px}progress::-webkit-progress-value{background:var(--accent);border-radius:4px}progress::-moz-progress-bar{background:var(--accent);border-radius:4px}.link{background:none;border:0;color:var(--accent);padding:0;font-size:13px}.empty{text-align:center;padding:55px 20px;color:var(--muted)}footer{padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px}.pager{display:flex;align-items:center;gap:12px}.hint{margin-top:14px;font-size:12px;color:var(--muted)}#notice{padding:12px 16px;border:1px solid var(--danger);color:var(--danger);background:var(--card);border-radius:8px;margin-bottom:18px}#notice[hidden]{display:none}#busy{font-size:12px;color:var(--muted);margin-left:10px}dialog{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:16px;width:min(720px,calc(100% - 30px));padding:0;box-shadow:var(--shadow);max-height:85vh}dialog::backdrop{background:#10182888}.dialog-head{display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;background:var(--card);padding:18px 22px;border-bottom:1px solid var(--line)}h2{font-size:18px;margin:0}h3{font-size:14px;margin:22px 0 9px}.dialog-body{padding:0 22px 24px;overflow-wrap:anywhere}.full-text{white-space:pre-wrap;background:var(--bg);padding:15px;border-radius:10px;line-height:1.8}dl{display:grid;grid-template-columns:100px 1fr;font-size:12px;gap:7px 12px}dt{color:var(--muted)}dd{margin:0;white-space:pre-wrap}.source{border-left:3px solid var(--accent);padding:9px 13px;margin:12px 0;background:var(--bg);border-radius:0 8px 8px 0}.source p{white-space:pre-wrap;margin-top:6px}.source small{color:var(--muted)}@media(max-width:700px){main{padding:20px 12px}header{align-items:flex-start}h1{font-size:21px}.metrics{gap:8px}.metric{padding:13px 10px}.metric[aria-selected=true]{padding:12px 9px}.metric strong{font-size:25px}.metric small{font-size:10px}.filters{grid-template-columns:1fr 1fr;padding:12px}.filters label:first-child{grid-column:1/-1}table{min-width:710px}.health{gap:5px 12px}footer{flex-wrap:wrap}.dialog-body{padding:0 15px 20px}dl{grid-template-columns:80px 1fr}}
+</style>
+</head>
+<body>
+<main>
+<header><div><h1>轻量记忆插件</h1><p class="muted">查看记忆、强度变化与原话来源</p></div><button class="button" id="refresh">刷新</button></header>
+<div id="notice" role="alert" hidden></div>
+<nav class="metrics" role="tablist" aria-label="记忆层级">
+<button class="metric" role="tab" aria-selected="true" data-layer="short"><span>短期记忆</span><strong id="count-short">—</strong><small>保存的原始对话</small></button>
+<button class="metric" role="tab" aria-selected="false" data-layer="mid"><span>中期记忆</span><strong id="count-mid">—</strong><small>近期事实与待延续的事情</small></button>
+<button class="metric" role="tab" aria-selected="false" data-layer="long"><span>长期记忆</span><strong id="count-long">—</strong><small>已巩固的偏好、背景和经历</small></button>
+</nav>
+<div class="health" id="health" aria-live="polite"><span>正在连接后台…</span></div>
+<section class="panel" aria-label="记忆列表">
+<div class="filters"><label>内容筛选<input id="query" type="search" maxlength="200" placeholder="输入文字筛选已保存的内容"></label><label>人物<input id="subject" type="search" maxlength="200" placeholder="人物 ID 或其中一部分"></label><label>状态<select id="state" aria-label="状态筛选"></select></label></div>
+<div class="table-scroll"><table><thead><tr><th>人物 / 编号</th><th>内容</th><th>状态 / 强度</th><th>记录时间</th><th>来源</th></tr></thead><tbody id="rows"><tr><td colspan="5" class="empty">正在读取记忆…</td></tr></tbody></table></div>
+<footer><div><span id="total">—</span><span id="busy" role="status"></span></div><div class="pager"><button class="button" id="previous" disabled>上一页</button><span id="page-label">1 / 1</span><button class="button" id="next" disabled>下一页</button></div></footer>
+</section>
+<p class="hint">此页面只读，不会触发模型调用或修改记忆。内容筛选用于浏览，Bot 的语义召回仍由向量检索完成。自然遗忘只停止召回；主动忘记的内容在这里也会遮盖。</p>
+</main>
+<dialog id="detail"><div class="dialog-head"><h2 id="detail-title">记忆详情</h2><button class="button" id="close-detail" aria-label="关闭详情">关闭</button></div><div class="dialog-body" id="detail-body"></div></dialog>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const labels={active:'有效',archived:'已归档',faded:'已自然遗忘',conflicted:'待解决冲突',superseded:'已被替代',forgotten:'已主动忘记',pending:'待触发整理',queued:'已入整理队列',processed:'已整理',blocked:'已屏蔽'};
+let layer='short',page=1,total=0,sequence=0,detailSequence=0;
+function el(tag,text,cls){const node=document.createElement(tag);if(text!==undefined)node.textContent=String(text);if(cls)node.className=cls;return node;}
+function time(value){if(!value)return '—';const d=new Date(value);return Number.isNaN(d.valueOf())?String(value):d.toLocaleString('zh-CN',{hour12:false});}
+function notice(message){$('notice').textContent=message||'';$('notice').hidden=!message;}
+function withTimeout(promise,ms){let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('连接后台超时，请稍后刷新')),ms);})]).finally(()=>clearTimeout(timer));}
+async function api(name,params={}){
+ let payload;
+ const bridge=window.AstrBotPluginPage||window.AstrBotPluginView;
+ if(bridge&&window.parent!==window){
+  try{payload=await withTimeout(bridge.apiGet('manage/'+name,params),8000);}catch(error){payload=undefined;}
+ }
+ if(payload===undefined){
+  const url=new URL('/api/plug/astrbot_plugin_lite_memory/manage/'+name,window.location.origin);
+  for(const [key,value] of Object.entries(params))url.searchParams.set(key,value);
+  const abort=new AbortController();const timer=setTimeout(()=>abort.abort(),10000);
+  try{const response=await fetch(url,{credentials:'same-origin',cache:'no-store',signal:abort.signal});
+   if(response.status===401)throw new Error('请先登录 AstrBot 后台，再从插件拓展页打开记忆管理');
+   payload=await response.json();if(!response.ok)throw new Error(payload.message||'读取失败');
+  }finally{clearTimeout(timer);}
+ }
+ // Bridge implementations may return an HTTP envelope or its JSON body.
+ if(payload?.data?.status)payload=payload.data;
+ if(payload?.status==='ok')return payload.data;
+ if(payload?.status==='error')throw new Error(payload.message||'读取失败');
+ if(payload&&typeof payload==='object'&&((name==='status'&&payload.counts)||(name==='records'&&Array.isArray(payload.items))||(name==='detail'&&payload.record)))return payload;
+ throw new Error('后台返回了无法识别的结果');
+}
+async function loadStatus(){
+ const data=await api('status');
+ for(const key of ['short','mid','long'])$('count-'+key).textContent=data.counts[key];
+ const items=[`向量已生成 ${data.indexed} 条`,`待整理 ${data.queued} 条`,data.compression_bridge?'压缩监听已连接':'压缩监听未连接'];
+ if(data.last_background_error)items.push('最近后台异常：'+data.last_background_error);
+ $('health').replaceChildren(...items.map(x=>el('span',x)));
+}
+function stateOptions(){
+ const options=layer==='short'?['','pending','queued','processed','blocked']:['','active','archived','faded','conflicted','superseded','forgotten'];
+ $('state').replaceChildren(...options.map(value=>{const option=el('option',value?labels[value]:'全部状态');option.value=value;return option;}));
+}
+function renderRows(items){
+ if(!items.length){const td=el('td','没有符合条件的记录。试试清空筛选，或切换其他记忆层级。','empty');td.colSpan=5;$('rows').replaceChildren(el('tr'));$('rows').firstChild.append(td);return;}
+ const nodes=items.map(item=>{
+  const tr=el('tr');const identity=el('td');identity.append(el('div',item.name|| (item.subject==='bot'?'Bot':item.subject),'identity'),el('div','#'+item.id+' · '+(item.role==='bot'?'Bot回复':item.role==='user'?'用户原话':item.subject),'identity'));
+  const content=el('td');content.append(el('div',item.preview,'preview'));
+  const status=el('td');const name=layer==='short'?(item.blocked?'blocked':item.processed?'processed':item.eligible?'queued':'pending'):item.state;
+  status.append(el('span',labels[name]||name,'pill '+(name==='active'?'active':'')));
+  if(layer!=='short'){
+   status.append(el('div',item.pinned?'永久记住':`${Number(item.strength).toFixed(1)} / 100`,'strength'));
+   const bar=el('progress');bar.max=100;bar.value=item.strength;bar.setAttribute('aria-label','记忆强度');status.append(bar);
+  }
+  const date=el('td',time(item.occurred||item.confirmed),'identity');
+  const action=el('td');const button=el('button','查看','link');button.type='button';button.addEventListener('click',()=>showDetail(item.id));action.append(button);
+  tr.append(identity,content,status,date,action);return tr;
+ });$('rows').replaceChildren(...nodes);
+}
+async function loadRecords(){
+ const requestId=++sequence;$('busy').textContent='读取中…';
+ try{
+  const data=await api('records',{layer,page,size:20,q:$('query').value,subject:$('subject').value,state:$('state').value});
+  if(requestId!==sequence)return;
+  total=data.total;renderRows(data.items);
+  const pages=Math.max(1,Math.ceil(total/20));
+  $('total').textContent=`共 ${total} 条`;$('page-label').textContent=`${page} / ${pages}`;
+  $('previous').disabled=page<=1;$('next').disabled=page>=pages;
+ }catch(error){if(requestId===sequence){notice(error.message);const td=el('td','读取失败，请刷新重试。','empty');td.colSpan=5;const tr=el('tr');tr.append(td);$('rows').replaceChildren(tr);$('total').textContent='读取失败';$('previous').disabled=true;$('next').disabled=true;}}finally{if(requestId===sequence)$('busy').textContent='';}
+}
+async function showDetail(id){
+ const requestId=++detailSequence;const selected=layer;
+ $('detail-title').textContent=(selected==='short'?'原话':'记忆')+' #'+id;$('detail-body').replaceChildren(el('p','正在读取…','muted'));
+ if(!$('detail').open)$('detail').showModal();
+ try{
+  const data=await api('detail',{layer:selected,id});if(requestId!==detailSequence||!$('detail').open)return;
+  const record=data.record;const body=$('detail-body');body.replaceChildren();
+  const heading=el('h3',selected==='short'?'原始内容':'记忆内容');body.append(heading,el('div',record.content,'full-text'));
+  const meta=el('dl');const fields=[['人物',record.subject],['会话',record.session],['状态',labels[record.state]||(record.blocked?'已屏蔽':record.processed?'已整理':record.eligible?'已入队':'待触发整理')],['记录时间',time(record.occurred||record.created)],['最近证据',record.confirmed?time(record.confirmed):undefined],['强度',record.strength===undefined?undefined:record.pinned?'永久记住':Number(record.strength).toFixed(2)],['每天衰减',record.decay_per_day],['到期时间',record.expires?time(record.expires):undefined],['属性',record.slot||undefined]];
+  for(const [key,value] of fields){if(value!==undefined)meta.append(el('dt',key),el('dd',value));}body.append(meta);
+  if(selected!=='short'){
+   body.append(el('h3',`原话证据（${data.source_count||0} 条）`));
+   if(!data.sources.length)body.append(el('p',record.state==='forgotten'?'该记忆已主动忘记，原话不再显示。':'暂无可显示的原话证据。','muted'));
+   for(const source of data.sources){const block=el('article',undefined,'source');block.append(el('small',`${source.name} · ${source.subject} · #${source.id} · ${time(source.occurred)}`),el('p',source.quote));body.append(block);}
+   if(data.source_count>data.sources.length&&data.sources.length)body.append(el('p','这里只显示最近50条原话证据。','muted'));
+  }
+ }catch(error){if(requestId===detailSequence)$('detail-body').replaceChildren(el('p',error.message,'muted'));}
+}
+async function refresh(){notice('');$('refresh').disabled=true;try{await Promise.all([loadStatus(),loadRecords()]);}catch(error){notice(error.message);}finally{$('refresh').disabled=false;}}
+let debounce;
+for(const id of ['query','subject'])$(id).addEventListener('input',()=>{clearTimeout(debounce);debounce=setTimeout(()=>{page=1;notice('');loadRecords();},300);});
+$('state').addEventListener('change',()=>{page=1;notice('');loadRecords();});
+for(const tab of document.querySelectorAll('[data-layer]'))tab.addEventListener('click',()=>{layer=tab.dataset.layer;page=1;for(const other of document.querySelectorAll('[data-layer]'))other.setAttribute('aria-selected',String(other===tab));stateOptions();notice('');loadRecords();});
+$('previous').addEventListener('click',()=>{if(page>1){page--;loadRecords();}});$('next').addEventListener('click',()=>{if(page*20<total){page++;loadRecords();}});
+$('refresh').addEventListener('click',refresh);$('close-detail').addEventListener('click',()=>{$('detail').close();detailSequence++;});
+stateOptions();refresh();
+</script>
+</body>
+</html>
