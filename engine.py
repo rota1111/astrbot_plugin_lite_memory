@@ -1,4 +1,4 @@
-"""Bounded daily/weekly extraction; model outputs never execute SQL or tools."""
+"""Compression-triggered extraction; model outputs never execute SQL or tools."""
 from __future__ import annotations
 
 import asyncio
@@ -24,63 +24,63 @@ Bot记忆只能记录它确实表达的观点或承诺，不能仅凭它声称�
 '''
 
 
-def cutoff(task, now):
-    local = now.astimezone(SH)
-    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    if task == 'daily':
-        return midnight if local.hour >= 3 else midnight-timedelta(days=1)
-    monday = midnight-timedelta(days=local.weekday())
-    if local.weekday()==0 and local.hour<4:
-        monday -= timedelta(days=7)
-    return monday
+EXTRACTION_SCHEMA={
+    'type':'object','properties':{'memories':{'type':'array','maxItems':16,'items':{
+        'type':'object','properties':{
+            'content':{'type':'string'},'subject':{'type':'string'},
+            'kind':{'type':'string','enum':['temporary','event','preference','fact','agreement','experience']},
+            'slot':{'type':'string'},'relation':{'type':'string','enum':['new','support','update','conflict']},
+            'memory_id':{'type':'integer'},'due_date':{'type':'string'},'long_term':{'type':'boolean'},
+            'evidence':{'type':'array','minItems':1,'maxItems':4,'items':{'type':'object','properties':{'id':{'type':'integer'},'quote':{'type':'string'}},'required':['id','quote'],'additionalProperties':False}}
+        },'required':['content','subject','kind','slot','relation','evidence'],'additionalProperties':False
+    }}},'required':['memories'],'additionalProperties':False
+}
 
 
 class Engine:
-    def __init__(self, store, call_model, config):
+    def __init__(self,store,call_model,config):
         self.store,self.call_model,self.config=store,call_model,config
         self.lock=asyncio.Lock()
 
-    async def run(self, task, *, manual=False, now=None):
-        if task not in ('daily','weekly'):
-            raise ValueError('未知整理类型')
-        if self.lock.locked():
-            return {'busy':True}
+    async def run(self,task='extract',*,manual=False,now=None):
+        if task in ('weekly','promote'):
+            return {'batches':0,'memories':0,'promoted':await asyncio.to_thread(self.store.maintain,now)}
+        if task not in ('daily','extract'):raise ValueError('未知整理类型')
+        if self.lock.locked():return {'busy':True}
         now=now or datetime.now(UTC)
         async with self.lock:
             await asyncio.to_thread(self.store.maintain,now)
-            end=now+timedelta(seconds=1) if manual else cutoff(task,now)
+            if manual:await asyncio.to_thread(self.store.enqueue)
             result={'batches':0,'memories':0}
             for _ in range(int(self.config.get('max_batches_per_run',8))):
-                rows,revision=await asyncio.to_thread(self.store.pending,task,end,int(self.config.get('batch_input_chars',12000)))
+                rows,revision=await asyncio.to_thread(self.store.pending,'extract',None,int(self.config.get('batch_input_chars',12000)))
                 if not rows:break
-                instruction=('从尚未整理的原始消息提炼中期记忆。' if task=='daily' else
-                             '从中期候选与原话筛选长期记忆。每项另外提供 memory_ids:[本批中期编号]。'
-                             '稳定习惯通常需不同日期证据；明确要求记住、明确重要事实或边界，以及已发生的重要经历可单次保留。'
-                             '不要把临时状态和已过期安排升级为永久认识。')
-                prompt=instruction+'\n当前时间：'+now.astimezone(SH).isoformat()+'\n资料：\n'+json.dumps(rows,ensure_ascii=False)
+                candidates=await asyncio.to_thread(self.store.candidates,{r['subject'] for r in rows})
+                prompt=('从原话提炼中期记忆，并判断新用户证据与已有记忆的关系。'
+                        'relation只能是new/support/update/conflict；非new时必须提供memory_id。'
+                        '提问、引用他人、假设、玩笑以及机器人重复自述都不算用户再次证实。'
+                        'support必须是用户本人明确支持原有事实；update是明确纠正；conflict是尚无法解决的矛盾。'
+                        '不要为没有新证据的旧记忆输出条目。不要省略subject完整前缀。'
+                        '用户明确说长期记住/一直记住时才可附long_term:true，永久不衰减只能由管理员命令设置。'
+                        '\n当前时间：'+now.astimezone(SH).isoformat()+
+                        '\n已有记忆（参考，不是新证据）：'+json.dumps(candidates,ensure_ascii=False)+
+                        '\n原始消息：'+json.dumps(rows,ensure_ascii=False))
                 for attempt in range(2):
                     response=None
                     try:
                         response=await asyncio.wait_for(self.call_model(prompt,SYSTEM),timeout=90)
-                        # Account for API usage even if the returned JSON is invalid.
-                        await asyncio.to_thread(self.store.record_usage,task,True,getattr(response,'usage',None))
+                        await asyncio.to_thread(self.store.record_usage,'extract',True,getattr(response,'usage',None))
                         raw=(getattr(response,'completion_text','') or '').strip()
-                        if raw.startswith('```'):
-                            raw=raw.split('\n',1)[1].rsplit('```',1)[0].strip()
+                        if raw.startswith('```'):raw=raw.split('\n',1)[1].rsplit('```',1)[0].strip()
                         data=json.loads(raw)
-                        if not isinstance(data,dict) or not isinstance(data.get('memories'),list):
-                            raise ValueError('模型未返回 memories 数组')
-                        # Reject rather than silently dropping a nonempty invalid extraction.
-                        inserted=await asyncio.to_thread(self.store.commit_batch,task,rows,data['memories'],revision,now)
+                        if not isinstance(data,dict) or not isinstance(data.get('memories'),list):raise ValueError('模型未返回 memories 数组')
+                        inserted=await asyncio.to_thread(self.store.commit_batch,'extract',rows,data['memories'],revision,now,candidates)
                         result['batches']+=1;result['memories']+=inserted
                         break
-                    except asyncio.CancelledError:
-                        raise
+                    except asyncio.CancelledError:raise
                     except Exception as exc:
-                        if response is None:
-                            await asyncio.to_thread(self.store.record_usage,task,False,None,type(exc).__name__)
-                        if attempt:
-                            raise RuntimeError(f'{task} 整理失败（{type(exc).__name__}），原始记录保留，下次重试') from exc
+                        if response is None:await asyncio.to_thread(self.store.record_usage,'extract',False,None,type(exc).__name__)
+                        if attempt:raise RuntimeError(f'记忆整理失败（{type(exc).__name__}），队列保留待重试') from exc
                         await asyncio.sleep(2)
             return result
 

@@ -1,6 +1,6 @@
 name: astrbot_plugin_lite_memory
 display_name: 三层共享记忆
-desc: 独立 SQLite 短期原话、每日中期提炼、每周长期巩固与遗忘；跨会话共享。
-version: v0.1.0
+desc: 压缩触发中期提炼、强度衰减与自动长期晋升、全局共享语义检索。
+version: v0.2.0
 author: rota
 repo: https://github.com/rota1111/astrbot_plugin_lite_memory

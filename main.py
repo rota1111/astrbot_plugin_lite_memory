@@ -13,7 +13,9 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, StarTools, register
 
 from .store import Store, digest
-from .engine import Engine, context_text, SH
+from .engine import Engine, context_text, SH, EXTRACTION_SCHEMA
+from .semantic import Semantic
+from . import compression
 
 NAME='astrbot_plugin_lite_memory'
 MARKER='_three_memory_event'
@@ -24,7 +26,7 @@ def sanitize(text):
     return re.sub(r'(?i)((?:api[_-]?key|password|密码|密钥)\s*[:=：]\s*)\S+',r'\1[已脱敏]',text)
 
 
-@register('ThreeMemory','rota','三层共享记忆：每日提炼、每周巩固、渐进遗忘','0.1.0')
+@register('ThreeMemory','rota','压缩提炼、强度遗忘与中长期语义检索','0.2.0')
 class ThreeMemory(Star):
     def __init__(self,context:Context,config:dict):
         super().__init__(context)
@@ -32,14 +34,48 @@ class ThreeMemory(Star):
         self.config=config
         self.directory=Path(StarTools.get_data_dir(NAME))
         self.directory.mkdir(parents=True,exist_ok=True)
-        self.store=Store(self.directory/'memory.sqlite3')
+        self.store=Store(self.directory/'memory.sqlite3',config)
+        self.semantic=Semantic(self.store,self._embedding_provider,config)
+        self.wakeup=asyncio.Event()
+        self.bridge_installed=False
+        self.last_background_error=None
         self.engine=Engine(self.store,self._model,config)
         self.worker=None
         self.stopped=False
 
+    def _embedding_provider(self):
+        provider_id=self.config.get('embedding_provider_id','')
+        return self.context.get_provider_by_id(provider_id) if provider_id else None
+
     async def initialize(self):
+        # A failed bridge must be visible, never silently replaced by daily scheduling.
+        try:
+            compression.install(self,self._compressed,self._compression_boundary)
+            self.bridge_installed=True
+        except Exception:
+            logger.exception('[ThreeMemory] 压缩桥接不可用；可用 /记忆 整理 手动提炼')
         self.worker=asyncio.create_task(self._worker(),name='three-memory-maintenance')
-        logger.info('[ThreeMemory] 已启动：全局共享；独立新库；每日03点/每周一04点整理，旧插件数据未导入')
+        logger.info('[ThreeMemory] 已启动：全局共享；压缩触发提炼；语义检索；长期初始强度%s',self.store.policy['long_initial'])
+
+    @filter.on_agent_begin()
+    async def agent_begin(self,event:AstrMessageEvent,run_context):
+        if not self.stopped and self.config.get('enabled',True):
+            compression.active_event.set((event,run_context))
+
+    @filter.on_agent_done()
+    async def agent_done(self,event:AstrMessageEvent,run_context,resp):
+        compression.active_event.set(None)
+
+    async def _compression_boundary(self,event):
+        if self.stopped or not self.config.get('enabled',True) or not self.config.get('automatic_jobs',True):return None
+        return await asyncio.to_thread(self.store.boundary,str(event.unified_msg_origin))
+
+    async def _compressed(self,event,boundary):
+        if boundary is None or self.stopped:return
+        count=await asyncio.to_thread(self.store.enqueue,str(event.unified_msg_origin),boundary)
+        if count:
+            self.wakeup.set()
+            logger.info('[ThreeMemory] 上下文压缩：%s 条原话已入后台整理队列',count)
 
     async def _model(self,prompt,system):
         provider=self.context.get_provider_by_id(self.config.get('summary_provider_id','deepseek/deepseek-flash'))
@@ -61,31 +97,50 @@ class ThreeMemory(Star):
             view.client=client.with_options()
             if 'deepseek' in str(view.provider_config.get('model','')).lower():
                 extra['thinking']={'type':'disabled'}
+        if hasattr(view,'_prepare_query_config'):
+            prepare_base=view._prepare_query_config
+            async def prepare(*args,**kwargs):
+                result=await prepare_base(*args,**kwargs)
+                result.response_mime_type='application/json'
+                result.response_json_schema=EXTRACTION_SCHEMA
+                return result
+            view._prepare_query_config=prepare
         return await view.text_chat(prompt=prompt,system_prompt=system,contexts=[],request_max_retries=1)
 
     async def _worker(self):
-        await asyncio.sleep(30)
+        await asyncio.sleep(2)
         while not self.stopped:
-            if self.config.get('enabled',True) and self.config.get('automatic_jobs',True):
-                for task in ('daily','weekly'):
+            self.wakeup.clear()
+            if self.config.get('enabled',True):
+                try:
+                    await asyncio.to_thread(self.store.maintain)
+                    if self.config.get('automatic_jobs',True):
+                        result=await self.engine.run('extract')
+                        if result.get('batches'):logger.info('[ThreeMemory] 压缩队列整理完成 %s',result)
+                except asyncio.CancelledError:raise
+                except Exception as exc:
+                    self.last_background_error='extract:'+type(exc).__name__
+                    logger.warning('[ThreeMemory] 提炼维护失败（%s）；原数据和队列保留',type(exc).__name__)
+                # An extraction failure must not prevent indexing existing valid memories.
+                if self.config.get('embedding_provider_id',''):
                     try:
-                        result=await self.engine.run(task)
-                        if result.get('batches'):
-                            logger.info('[ThreeMemory] %s 整理完成 %s',task,result)
-                    except asyncio.CancelledError:
-                        raise
+                        count=await self.semantic.index(limit=max(1,min(64,int(self.config.get('embedding_batch_size',16)))))
+                        if count:
+                            logger.info('[ThreeMemory] 已生成 %s 条记忆向量',count)
+                            self.wakeup.set()
+                        if self.last_background_error and self.last_background_error.startswith('embedding:'):self.last_background_error=None
+                    except asyncio.CancelledError:raise
                     except Exception as exc:
-                        logger.warning('[ThreeMemory] %s；下次检查重试',exc)
-            # Wake exactly at the next daily/weekly boundary even after restarts.
-            from datetime import timedelta
-            now=datetime.now(SH)
-            wakeups=[]
-            for days in range(8):
-                day=(now+timedelta(days=days)).replace(minute=0,second=0,microsecond=0)
-                for hour in ((3,4) if day.weekday()==0 else (3,)):
-                    target=day.replace(hour=hour)
-                    if target>now:wakeups.append((target-now).total_seconds())
-            await asyncio.sleep(min([3600,*wakeups]))
+                        self.last_background_error='embedding:'+type(exc).__name__
+                        logger.warning('[ThreeMemory] 向量生成失败（%s）；稍后重试，正常聊天继续',type(exc).__name__)
+            try:await asyncio.wait_for(self.wakeup.wait(),timeout=60)
+            except asyncio.TimeoutError:pass
+
+    async def _search(self,query,**kwargs):
+        try:return await self.semantic.search(query,**kwargs)
+        except Exception as exc:
+            logger.debug('[ThreeMemory] 本轮语义检索跳过（%s）',type(exc).__name__)
+            return []
 
     def identity(self,event):
         platform=str(event.get_platform_name())
@@ -119,7 +174,13 @@ class ThreeMemory(Star):
             await self._capture(event)
             subject,_,_=self.identity(event)
             text=event.get_message_str()
-            rows=await asyncio.to_thread(self.store.search,text,limit=min(6,int(self.config.get('recall_limit',6))))
+            recent=[]
+            for message in (getattr(req,'contexts',None) or [])[-6:]:
+                role=message.get('role') if isinstance(message,dict) else getattr(message,'role',None)
+                content=message.get('content') if isinstance(message,dict) else getattr(message,'content',None)
+                if role=='user' and isinstance(content,str):recent.append(content[-300:])
+            query=('近期话题：'+'；'.join(recent[-2:])+'\n当前消息：'+text) if recent else text
+            rows=await self._search(query,limit=max(1,min(6,int(self.config.get('recall_limit',6)))))
             core=await asyncio.to_thread(self.store.core,subject)
             unique={r['id']:r for r in core+rows}
             memo=context_text(list(unique.values())[:6],max(300,min(3000,int(self.config.get('context_chars',1500)))))
@@ -149,8 +210,8 @@ class ThreeMemory(Star):
             historical(boolean): 明确询问以前或旧记录时为 true，可查归档记忆。
         """
         if self.stopped or not self.config.get('enabled',True):return '记忆已停用'
-        rows=await asyncio.to_thread(self.store.search,query,limit=6,historical=historical)
-        return context_text(rows,3000) or '未找到相关记录，不能据此断言从未发生。'
+        rows=await self._search(query,limit=6,historical=historical)
+        return context_text(rows,3000) or '本次未获得相关记录（可能未命中、索引未就绪或检索暂不可用），不能据此断言从未发生。'
 
     @filter.llm_tool(name='three_memory_sources')
     async def sources(self,event:AstrMessageEvent,query:str)->str:
@@ -185,10 +246,13 @@ class ThreeMemory(Star):
         try:
             if action=='状态':
                 status=await asyncio.to_thread(self.store.status)
+                status['compression_bridge']=self.bridge_installed
+                status['last_background_error']=self.last_background_error
+                status['embedding_provider_id']=self.config.get('embedding_provider_id','')
                 result=json.dumps(status,ensure_ascii=False,indent=2)
             elif action in ('查看','历史','原话'):
                 if not args.strip():raise ValueError('请提供关键词')
-                rows=await asyncio.to_thread(self.store.search,args.strip(),limit=10,historical=action=='历史',raw=action=='原话')
+                rows=(await asyncio.to_thread(self.store.search,args.strip(),limit=10,raw=True) if action=='原话' else await self._search(args.strip(),limit=10,historical=action=='历史'))
                 result='\n'.join(f"#{r['id']} [{r.get('layer','原话')}/{r.get('state','来源')}] {r['subject']}：{r['content'][:350]}" for r in rows) or '未找到相关记录。'
             elif action in ('记住','永久记住','修改'):
                 replace_id=None
@@ -200,22 +264,27 @@ class ThreeMemory(Star):
                 content=sanitize(args.strip())[:600]
                 sid=await asyncio.to_thread(self.store.capture,key+':manual','user',subject,event.get_sender_name(),session,content)
                 mid=await asyncio.to_thread(self.store.manual,subject,content,sid,pinned=action=='永久记住',replace_id=replace_id)
-                result=f'已保存长期记忆 #{mid}。'+('不自动遗忘。' if action=='永久记住' else '普通事实180天后降权、365天后归档。')
+                result=f'已保存长期记忆 #{mid}。'+('不自动遗忘。' if action=='永久记住' else f"初始强度{self.store.policy['long_initial']:g}，按长期速率衰减。")
             elif action=='忘记':
                 await asyncio.to_thread(self.store.forget,int(args.strip().lstrip('#')))
                 result='已停止召回这条记忆及关联摘要，并屏蔽关联原话的再次提炼。'
             elif action=='整理':
-                task='weekly' if args.strip() in ('本周','长期','周') else 'daily'
-                yield event.plain_result('开始'+('长期巩固' if task=='weekly' else '中期提炼')+'，不会阻塞其他聊天。')
-                result=json.dumps(await self.engine.run(task,manual=True),ensure_ascii=False)
+                yield event.plain_result('开始后台提炼原话；长期晋升自动按强度规则执行。')
+                result=json.dumps(await self.engine.run('extract',manual=True),ensure_ascii=False)
+                self.wakeup.set()
+            elif action=='索引':
+                count=await self.semantic.index(limit=64)
+                self.wakeup.set()
+                result=f'已补算 {count} 条向量，其余在后台继续。'
             else:
-                result='全局共享三层记忆\n/记忆 状态\n/记忆 查看 关键词\n/记忆 历史 关键词\n/记忆 原话 关键词\n/记忆 记住 内容\n/记忆 永久记住 内容\n/记忆 修改 编号 新内容\n/记忆 忘记 编号\n/记忆 整理 今天（或 本周）'
+                result='全局共享三层记忆\n/记忆 状态\n/记忆 查看 关键词\n/记忆 历史 关键词\n/记忆 原话 关键词\n/记忆 记住 内容\n/记忆 永久记住 内容\n/记忆 修改 编号 新内容\n/记忆 忘记 编号\n/记忆 整理\n/记忆 索引'
         except Exception as exc:
             result='记忆操作未完成：'+str(exc)[:180]
         yield event.plain_result(result)
 
     async def terminate(self):
         self.stopped=True
+        if self.bridge_installed:compression.uninstall(self)
         if self.worker:
             self.worker.cancel()
             try:await self.worker

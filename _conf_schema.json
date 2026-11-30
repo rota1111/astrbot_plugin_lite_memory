@@ -1,10 +1,112 @@
 {
-  "enabled": {"description": "启用三层共享记忆", "type": "bool", "default": true},
-  "summary_provider_id": {"description": "每日/每周整理模型 ID", "type": "string", "default": "deepseek/deepseek-flash"},
-  "capture_bot": {"description": "保存 Bot 普通文本回复（不保存思考或工具结果）", "type": "bool", "default": true},
-  "automatic_jobs": {"description": "每日03:00中期提炼、每周一04:00长期整理；启动后补跑", "type": "bool", "default": true},
-  "max_batches_per_run": {"description": "每轮后台任务最多批次（每小时检查积压）", "type": "int", "default": 8},
-  "batch_input_chars": {"description": "每批整理输入资料字符预算", "type": "int", "default": 12000},
-  "recall_limit": {"description": "每轮召回条数上限", "type": "int", "default": 6},
-  "context_chars": {"description": "记忆注入字符预算", "type": "int", "default": 1500}
+  "enabled": {
+    "description": "启用全局共享记忆",
+    "type": "bool",
+    "default": true
+  },
+  "summary_provider_id": {
+    "description": "压缩后后台提炼模型 ID（与聊天模型独立）",
+    "type": "string",
+    "default": "deepseek/deepseek-flash"
+  },
+  "embedding_provider_id": {
+    "description": "向量模型 ID；需在 AstrBot 配好 Embedding 提供商。文本会发往该接口",
+    "type": "string",
+    "default": ""
+  },
+  "capture_bot": {
+    "description": "保存 Bot 普通回复，不保存思考或工具结果",
+    "type": "bool",
+    "default": true
+  },
+  "automatic_jobs": {
+    "description": "上下文压缩/截断后自动提炼；停用后可手动整理，不再按日/周提炼",
+    "type": "bool",
+    "default": true
+  },
+  "max_batches_per_run": {
+    "description": "每轮后台提炼最多批数，未完成队列自动续跑",
+    "type": "int",
+    "default": 8
+  },
+  "batch_input_chars": {
+    "description": "每批原始资料字符预算",
+    "type": "int",
+    "default": 12000
+  },
+  "recall_limit": {
+    "description": "每轮相关记忆最多条数（上限6）",
+    "type": "int",
+    "default": 6
+  },
+  "context_chars": {
+    "description": "注入参考资料字符预算",
+    "type": "int",
+    "default": 1500
+  },
+  "retrieval_timeout": {
+    "description": "动态记忆检索总超时秒数；超时跳过，不阻塞正常聊天",
+    "type": "float",
+    "default": 1.0
+  },
+  "semantic_min_similarity": {
+    "description": "语义相似度下限，低于此值不注入（-1至1）",
+    "type": "float",
+    "default": 0.45
+  },
+  "embedding_index_timeout": {
+    "description": "后台生成单条向量超时秒数",
+    "type": "float",
+    "default": 20.0
+  },
+  "embedding_batch_size": {
+    "description": "每轮向量补算条数（上限64）",
+    "type": "int",
+    "default": 16
+  },
+  "mid_initial": {
+    "description": "中期初始强度",
+    "type": "float",
+    "default": 50.0
+  },
+  "long_initial": {
+    "description": "长期初始强度",
+    "type": "float",
+    "default": 80.0
+  },
+  "mid_decay_per_day": {
+    "description": "中期每天衰减强度",
+    "type": "float",
+    "default": 2.0
+  },
+  "long_decay_per_day": {
+    "description": "长期每天衰减强度",
+    "type": "float",
+    "default": 0.2
+  },
+  "mid_support_gain": {
+    "description": "新用户证据支持时中期加分（每日期最多一次）",
+    "type": "float",
+    "default": 15.0
+  },
+  "long_support_gain": {
+    "description": "新用户证据支持时长期加分（每日期最多一次）",
+    "type": "float",
+    "default": 10.0
+  },
+  "archive_threshold": {
+    "description": "低于或等于此强度停止普通召回；0时遗忘",
+    "type": "float",
+    "default": 10.0
+  },
+  "promotion_threshold": {
+    "description": "中期达到此强度自动晋升长期，不调用LLM审核",
+    "type": "float",
+    "default": 80.0
+  },
+  "promotion_min_days": {
+    "description": "晋升所需不同日期用户证据数（至少2）",
+    "type": "int",
+    "default": 2
+  }
 }

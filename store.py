@@ -13,6 +13,11 @@ from zoneinfo import ZoneInfo
 
 SH = ZoneInfo('Asia/Shanghai')
 UTC = timezone.utc
+try:
+    from .policy import policy
+except ImportError:
+    from policy import policy
+
 KINDS = {'temporary', 'event', 'preference', 'fact', 'agreement', 'experience'}
 
 
@@ -59,7 +64,8 @@ def stated_date(quote, occurred):
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, config=None):
+        self.policy = policy(config)
         self.lock = threading.RLock()
         self.db = sqlite3.connect(str(path), check_same_thread=False, timeout=5)
         self.db.row_factory = sqlite3.Row
@@ -100,6 +106,7 @@ class Store:
         CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(tokens);
         ''')
         self.db.commit()
+        self._migrate(path)
 
     @contextmanager
     def tx(self):
@@ -136,155 +143,199 @@ class Store:
             row = db.execute('SELECT id FROM messages WHERE event_key=?', (event_key,)).fetchone()
             return row[0]
 
-    def pending(self, task, cutoff, char_limit=12000):
+    def pending(self, task='extract', cutoff=None, char_limit=12000):
+        if task not in ('daily','extract'):return [],self.revision()
         with self.lock:
-            if task == 'daily':
-                rows = self.db.execute('SELECT * FROM messages WHERE processed=0 AND blocked=0 AND occurred<? ORDER BY occurred,id LIMIT 100', (stamp(cutoff),)).fetchall()
-            else:
-                subjects=[r[0] for r in self.db.execute("SELECT DISTINCT subject FROM memories WHERE layer='mid' AND state='active' AND weekly=0 AND created<? LIMIT 20",(stamp(cutoff),))]
-                if not subjects:return [],self.revision()
-                marks=','.join('?' for _ in subjects)
-                rows = self.db.execute(f"SELECT * FROM memories WHERE layer='mid' AND state='active' AND created<? AND subject IN ({marks}) ORDER BY weekly,created,id LIMIT 60", (stamp(cutoff),*subjects)).fetchall()
-            result, chars = [], 0
+            rows=self.db.execute('SELECT * FROM messages WHERE processed=0 AND blocked=0 AND eligible=1 ORDER BY occurred,id LIMIT 100').fetchall()
+            result=[];chars=0
             for row in rows:
-                item = dict(row)
-                if task == 'weekly':
-                    item['evidence'] = [dict(r) for r in self.db.execute('SELECT m.id,m.role,m.subject,m.name,m.occurred,e.quote FROM evidence e JOIN messages m ON m.id=e.message_id WHERE e.memory_id=? AND m.blocked=0 ORDER BY m.occurred DESC LIMIT 4', (row['id'],))]
-                    if not item['evidence']:
-                        continue
-                size = len(json.dumps(item, ensure_ascii=False))
-                if result and chars + size > char_limit:
-                    break
-                # Preserve original source in DB; limit only the summarizer view.
-                if size > char_limit:
-                    if task == 'daily':
-                        item['content'] = item['content'][:max(100, char_limit-1800)]
-                    else:
-                        item['evidence'] = item['evidence'][:3]
-                        for e in item['evidence']:
-                            e['quote'] = e['quote'][:400]
-                result.append(item)
-                chars += len(json.dumps(item, ensure_ascii=False))
-            return result, self.revision()
+                item=dict(row);size=len(json.dumps(item,ensure_ascii=False))
+                if result and chars+size>char_limit:break
+                if size>char_limit:item['content']=item['content'][:max(100,char_limit-1800)]
+                result.append(item);chars+=len(json.dumps(item,ensure_ascii=False))
+            return result,self.revision()
 
-    def _put(self, layer, subject, content, kind, slot, evidence, now, *, pinned=False, explicit=False, due=None):
-        fp = digest(subject+'|'+content)
-        if explicit:
-            self.db.execute('DELETE FROM tombstones WHERE fingerprint=?',(fp,))
-        if self.db.execute('SELECT 1 FROM tombstones WHERE fingerprint=?', (fp,)).fetchone() and not explicit:
-            return None
-        # Only new source evidence can refresh a memory, never a retrieval.
-        existing = self.db.execute("SELECT * FROM memories WHERE fingerprint=? AND layer=? AND state='active'", (fp,layer)).fetchone()
+    def _migrate(self, path):
+        columns={r['name'] for r in self.db.execute('PRAGMA table_info(memories)')}
+        if 'strength' not in columns:
+            # SQLite online backup includes WAL; do this before altering legacy rows.
+            if self.db.execute('SELECT count(*) FROM memories').fetchone()[0]:
+                backup=sqlite3.connect(str(path)+'.pre-v02.sqlite3')
+                self.db.backup(backup);backup.close()
+            now=datetime.now(UTC)
+            with self.tx() as db:
+                db.execute("ALTER TABLE memories ADD COLUMN strength REAL NOT NULL DEFAULT 50")
+                db.execute("ALTER TABLE memories ADD COLUMN strength_at TEXT NOT NULL DEFAULT ''")
+                db.execute("ALTER TABLE memories ADD COLUMN conflicted INTEGER NOT NULL DEFAULT 0")
+                for row in db.execute('SELECT * FROM memories').fetchall():
+                    value=self.policy[row['layer']+'_initial']
+                    age=max(0,(now-datetime.fromisoformat(row['confirmed'])).total_seconds()/86400)
+                    value=max(0,value-age*self.policy[row['layer']+'_decay_per_day'])
+                    db.execute('UPDATE memories SET strength=?,strength_at=? WHERE id=?',
+                               (100 if row['pinned'] else value,stamp(now),row['id']))
+        columns={r['name'] for r in self.db.execute('PRAGMA table_info(messages)')}
+        if 'eligible' not in columns:
+            self.db.execute('ALTER TABLE messages ADD COLUMN eligible INTEGER NOT NULL DEFAULT 0')
+        self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS support_credits(
+          memory_id INTEGER NOT NULL REFERENCES memories(id),
+          message_id INTEGER NOT NULL REFERENCES messages(id),
+          PRIMARY KEY(memory_id,message_id));
+        CREATE TABLE IF NOT EXISTS memory_vectors(
+          memory_id INTEGER NOT NULL REFERENCES memories(id),
+          namespace TEXT NOT NULL,fingerprint TEXT NOT NULL,vector TEXT NOT NULL,
+          PRIMARY KEY(memory_id,namespace));
+        INSERT OR IGNORE INTO support_credits SELECT memory_id,message_id FROM evidence;
+        """)
+        self.db.commit()
+
+    def boundary(self, session):
+        with self.lock:
+            return self.db.execute('SELECT coalesce(max(id),0) FROM messages WHERE session=?',(session,)).fetchone()[0]
+
+    def enqueue(self, session=None, boundary=None):
+        with self.tx() as db:
+            sql='UPDATE messages SET eligible=1 WHERE processed=0 AND blocked=0'
+            args=[]
+            if session is not None:
+                sql+=' AND session=? AND id<=?';args=[session,boundary]
+            return db.execute(sql,args).rowcount
+
+    def _decay(self, row, now):
+        value=row['strength']
+        if row['pinned']:return 100.
+        age=max(0,(now-datetime.fromisoformat(row['strength_at'])).total_seconds()/86400)
+        return max(0,value-age*self.policy[row['layer']+'_decay_per_day'])
+
+    def _promote(self, mid, now):
+        row=self.db.execute('SELECT * FROM memories WHERE id=?',(mid,)).fetchone()
+        if row['layer']!='mid' or row['state']!='active' or row['conflicted'] or row['kind']=='temporary':return False
+        if row['expires'] and row['expires']<=stamp(now):return False
+        dates={datetime.fromisoformat(r[0]).astimezone(SH).date()
+               for r in self.db.execute("SELECT m.occurred FROM evidence e JOIN messages m ON m.id=e.message_id WHERE e.memory_id=? AND m.role='user' AND m.subject=? AND m.blocked=0",(mid,row['subject']))}
+        if row['strength']>=self.policy['promotion_threshold'] and len(dates)>=self.policy['promotion_min_days']:
+            self.db.execute("UPDATE memories SET layer='long',strength=?,strength_at=? WHERE id=?",
+                            (self.policy['long_initial'],stamp(now),mid))
+            return True
+        return False
+
+    def _put(self, layer, subject, content, kind, slot, evidence, now, *, pinned=False, explicit=False, due=None, target_id=None):
+        fp=digest(subject+'|'+content)
+        if explicit:self.db.execute('DELETE FROM tombstones WHERE fingerprint=?',(fp,))
+        if self.db.execute('SELECT 1 FROM tombstones WHERE fingerprint=?',(fp,)).fetchone() and not explicit:return None
+        existing=self.db.execute("SELECT * FROM memories WHERE id=? AND subject=? AND state IN ('active','archived','faded')",(target_id,subject)).fetchone() if target_id else self.db.execute("SELECT * FROM memories WHERE fingerprint=? AND state IN ('active','archived','faded') ORDER BY layer DESC LIMIT 1",(fp,)).fetchone()
+        confirmed=max((self.db.execute('SELECT occurred FROM messages WHERE id=?',(i,)).fetchone()[0] for i in evidence),default=stamp(now))
+        expires=stamp(due+timedelta(days=8)) if due is not None and not pinned else None
         if existing:
-            old_ids = {r[0] for r in self.db.execute('SELECT message_id FROM evidence WHERE memory_id=?', (existing['id'],))}
-            if set(evidence) <= old_ids:
-                return existing['id']
-        confirmed = max((self.db.execute('SELECT occurred FROM messages WHERE id=?', (i,)).fetchone()[0] for i in evidence), default=stamp(now))
-        days = 7 if kind == 'temporary' else 90 if kind == 'experience' else 30
-        if layer == 'long':
-            fade_days, days = (365,730) if kind == 'experience' else (180,365)
+            mid=existing['id'];value=self._decay(existing,now)
+            credited={r[0] for r in self.db.execute('SELECT message_id FROM support_credits WHERE memory_id=?',(mid,))}
+            old_days={datetime.fromisoformat(r[0]).astimezone(SH).date() for r in self.db.execute('SELECT m.occurred FROM support_credits c JOIN messages m ON m.id=c.message_id WHERE c.memory_id=?',(mid,))}
+            new_days=set()
+            for sid in set(evidence)-credited:
+                source=self.db.execute('SELECT * FROM messages WHERE id=?',(sid,)).fetchone()
+                day=datetime.fromisoformat(source['occurred']).astimezone(SH).date()
+                if source['role']=='user' and source['subject']==subject and source['occurred']>existing['confirmed'] and day not in old_days:
+                    new_days.add(day)
+            value=min(100,value+len(new_days)*self.policy[existing['layer']+'_support_gain'])
+            state=existing['state']
+            # Retrieval never refreshes. Only a fresh same-person user source can restore.
+            if new_days and value>self.policy['archive_threshold'] and not existing['conflicted'] and (not existing['expires'] or existing['expires']>stamp(now)):
+                state='active'
+            self.db.execute('UPDATE memories SET strength=?,strength_at=?,confirmed=?,state=?,pinned=MAX(pinned,?) WHERE id=?',
+                            (100 if pinned or existing['pinned'] else value,stamp(now),max(confirmed,existing['confirmed']),state,int(pinned),mid))
+            if explicit:
+                self.db.execute("UPDATE memories SET layer='long',strength=?,state='active',conflicted=0 WHERE id=?",(100 if pinned else self.policy['long_initial'],mid))
         else:
-            fade_days = days
-        base = datetime.fromisoformat(confirmed)
-        expires = None if pinned or kind == 'agreement' else stamp(base+timedelta(days=days))
-        fade = None if pinned or kind == 'agreement' else stamp(base+timedelta(days=fade_days))
-        if due is not None and not pinned:
-            expires=stamp(due+timedelta(days=8))
-            fade=expires
-        correction=any(re.search(r'不再|改成|改为|记错|纠正|不是.*而是|其实|以后叫|现在喜欢|现在不喜欢',q) for q in evidence.values())
-        if slot and correction:
-            # A slot is local to a subject and a layer. Never overwrite a newer fact.
-            conflicts = self.db.execute("SELECT id,confirmed FROM memories WHERE subject=? AND slot=? AND layer=? AND state='active' AND fingerprint<>?", (subject,slot,layer,fp)).fetchall()
-            if any(r['confirmed'] > confirmed for r in conflicts):
-                return None
-            for r in conflicts:
-                self._invalidate(r['id'], 'superseded', block_sources=False)
-        if existing:
-            mid = existing['id']
-            self.db.execute('UPDATE memories SET confirmed=?,expires=?,fade=?,pinned=MAX(pinned,?),weekly=0 WHERE id=?', (confirmed,expires,fade,int(pinned),mid))
-        else:
-            cur = self.db.execute('INSERT INTO memories(layer,subject,content,kind,slot,created,confirmed,expires,fade,pinned,fingerprint) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                                  (layer,subject,content,kind,slot,stamp(now),confirmed,expires,fade,int(pinned),fp))
-            mid = cur.lastrowid
-            self.db.execute('INSERT INTO memory_fts(rowid,tokens) VALUES(?,?)', (mid,' '.join(terms(content+' '+subject))))
-        for source, quote in evidence.items():
-            self.db.execute('INSERT OR IGNORE INTO evidence VALUES(?,?,?)', (mid,source,quote))
+            value=100 if pinned else self.policy[layer+'_initial']
+            age=max(0,(now-datetime.fromisoformat(confirmed)).total_seconds()/86400)
+            if not pinned:value=max(0,value-age*self.policy[layer+'_decay_per_day'])
+            state='active' if value>self.policy['archive_threshold'] else ('faded' if value<=0 else 'archived')
+            cur=self.db.execute('INSERT INTO memories(layer,subject,content,kind,slot,created,confirmed,expires,fade,pinned,fingerprint,strength,strength_at,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (layer,subject,content,kind,slot,stamp(now),confirmed,expires,None,int(pinned),fp,value,stamp(now),state))
+            mid=cur.lastrowid
+            self.db.execute('INSERT INTO memory_fts(rowid,tokens) VALUES(?,?)',(mid,' '.join(terms(content+' '+subject))))
+        for sid,quote in evidence.items():
+            self.db.execute('INSERT OR IGNORE INTO evidence VALUES(?,?,?)',(mid,sid,quote))
+            self.db.execute('INSERT OR IGNORE INTO support_credits VALUES(?,?)',(mid,sid))
+        self._promote(mid,now)
         return mid
 
-    def commit_batch(self, task, rows, proposals, revision, now=None):
-        now = now or datetime.now(UTC)
-        ids = [r['id'] for r in rows]
-        versioned=[(r['id'],r.get('confirmed',''),[(e['id'],e['quote']) for e in r.get('evidence',[])]) for r in rows]
-        key = task+':'+digest(json.dumps(versioned,ensure_ascii=False))
+    def candidates(self,subjects,limit=40):
+        # Source reconciliation is background extraction, not per-turn retrieval.
+        # Keep a bounded same-person ledger so semantic paraphrases can be reinforced.
+        with self.lock:
+            result=[]
+            for subject in sorted(subjects):
+                rows=self.db.execute("SELECT id,subject,content,kind,slot,state,confirmed FROM memories WHERE subject=? AND state IN ('active','archived','faded','conflicted') ORDER BY confirmed DESC LIMIT ?",(subject,limit))
+                result.extend(dict(r) for r in rows)
+            return result[:80]
+
+    def commit_batch(self, task, rows, proposals, revision, now=None, candidates=()):
+        if task not in ('daily','extract'):raise ValueError('长期晋升为纯规则，不接受模型提案')
+        now=now or datetime.now(UTC)
+        ids=[r['id'] for r in rows]
+        key='extract:'+digest(json.dumps(ids))
         with self.tx() as db:
-            if self.revision() != revision:
-                raise ValueError('记忆已被修改，本批次下次重新整理')
-            if db.execute('SELECT 1 FROM jobs WHERE job_key=?', (key,)).fetchone():
-                return 0
-            available = {r['id']:r for r in rows}
-            inserted = 0
-            for proposal in proposals[:24]:
-                if not isinstance(proposal,dict):
-                    continue
-                content = str(proposal.get('content','')).strip()
-                subject = str(proposal.get('subject','')).strip()
-                kind = proposal.get('kind','fact')
-                refs = proposal.get('evidence',[])
-                if not content or len(content)>600 or not subject or kind not in KINDS or not isinstance(refs,list):
-                    continue
-                if subject=='bot' and kind not in ('preference','agreement'):
-                    continue
-                evidence = {}
-                allowed = {}
-                if task == 'daily':
-                    allowed = available
-                else:
-                    parents = proposal.get('memory_ids',[])
-                    if not isinstance(parents,list) or not parents or any(type(i) is not int or i not in available for i in parents):
-                        continue
-                    if any(available[i]['subject']!=subject for i in parents):
-                        continue
-                    for i in parents:
-                        for e in available[i]['evidence']:
-                            allowed[e['id']] = {**e,'content':e['quote']}
-                valid = True
+            if self.revision()!=revision:raise ValueError('记忆已修改，稍后重新整理')
+            if db.execute('SELECT 1 FROM jobs WHERE job_key=?',(key,)).fetchone():return 0
+            available={r['id']:r for r in rows}
+            offered={r['id'] for r in candidates}
+            accepted=[];targets_seen=set()
+            # Validate the ENTIRE response before writing anything or checkpointing.
+            for proposal in proposals:
+                if not isinstance(proposal,dict):raise ValueError('记忆格式错误')
+                content=proposal.get('content','');subject=proposal.get('subject','');kind=proposal.get('kind','fact')
+                refs=proposal.get('evidence',[]);relation=proposal.get('relation','new');target=proposal.get('memory_id')
+                if not isinstance(content,str) or not content.strip() or len(content)>600 or not isinstance(subject,str) or kind not in KINDS or not isinstance(refs,list) or not refs:
+                    raise ValueError('记忆内容、人物或证据无效')
+                if subject=='bot' and kind not in ('preference','agreement'):raise ValueError('机器人只能保留观点或承诺')
+                evidence={}
                 for ref in refs:
-                    if not isinstance(ref,dict) or type(ref.get('id')) is not int:
-                        valid=False;break
-                    source = allowed.get(ref['id'])
-                    quote = ref.get('quote','')
-                    if not source or not isinstance(quote,str) or len(quote.strip())<2 or quote not in source['content']:
-                        valid=False;break
-                    # User facts can only be supported by that user's words.
-                    if subject != 'bot' and (source['role']!='user' or source['subject']!=subject):
-                        valid=False;break
-                    evidence[ref['id']] = quote
-                if not valid or not evidence:
-                    continue
-                if task=='weekly':
-                    days = {datetime.fromisoformat(db.execute('SELECT occurred FROM messages WHERE id=?',(i,)).fetchone()[0]).astimezone(SH).date() for i in evidence}
-                    # One-time explicit facts may be promoted; ordinary patterns need two dates.
-                    if len(days)<2 and not any(re.search(r'记住|不要叫|不许叫|过敏|生日|名字|叫我',q) for q in evidence.values()) and kind!='experience':
-                        continue
+                    if not isinstance(ref,dict) or type(ref.get('id')) is not int:raise ValueError('来源编号错误')
+                    source=available.get(ref['id']);quote=ref.get('quote','')
+                    if not source or source['blocked'] or not isinstance(quote,str) or len(quote.strip())<2 or quote not in source['content']:
+                        raise ValueError('无法核对原话')
+                    if source['subject']!=subject or source['role']!=('bot' if subject=='bot' else 'user'):
+                        raise ValueError('证据人物不符')
+                    evidence[ref['id']]=quote
+                old=None
+                if relation not in ('new','support','update','conflict'):raise ValueError('未知证据关系')
+                if relation!='new':
+                    if type(target) is not int or target not in offered:raise ValueError('关联记忆未提供给本批模型')
+                    if target in targets_seen:raise ValueError('同一批对同一旧记忆只能提出一个合并后的关系')
+                    targets_seen.add(target)
+                    old=db.execute("SELECT * FROM memories WHERE id=? AND subject=? AND state IN ('active','archived','faded','conflicted')",(target,subject)).fetchone()
+                    if not old or subject=='bot':raise ValueError('仅用户新证据可支持或修订本人记忆')
+                    if relation=='support' and old['conflicted']:raise ValueError('冲突记忆需要明确修订，不能直接增强')
+                    if any(available[i]['occurred']<=old['confirmed'] for i in evidence):raise ValueError('旧证据不能更新新记忆')
                 due=None
-                due_text=proposal.get('due_date')
-                if kind in ('event','agreement') and isinstance(due_text,str):
-                    for source,quote in evidence.items():
-                        anchored=stated_date(quote,db.execute('SELECT occurred FROM messages WHERE id=?',(source,)).fetchone()[0])
-                        if anchored and anchored.date().isoformat()==due_text:
-                            due=anchored;break
-                mid = self._put('mid' if task=='daily' else 'long',subject,content,kind,
-                                str(proposal.get('slot',''))[:80],evidence,now,due=due)
+                if kind in ('event','agreement'):
+                    for sid,quote in evidence.items():
+                        anchored=stated_date(quote,available[sid]['occurred'])
+                        if anchored and anchored.date().isoformat()==proposal.get('due_date'):due=anchored;break
+                if proposal.get('long_term') and (subject=='bot' or not any(re.search(r'长期记住|一直记住',q) for q in evidence.values())):
+                    raise ValueError('长期记住需要用户明确原话')
+                accepted.append((proposal,content.strip(),subject,kind,evidence,old,due))
+            inserted=0
+            for proposal,content,subject,kind,evidence,old,due in accepted:
+                relation=proposal.get('relation','new');target=proposal.get('memory_id')
+                if relation=='conflict':
+                    db.execute("UPDATE memories SET conflicted=1,state='conflicted' WHERE id=?",(target,))
+                    for sid,quote in evidence.items():db.execute('INSERT OR IGNORE INTO evidence VALUES(?,?,?)',(target,sid,quote))
+                    inserted+=1;continue
+                if relation=='support':
+                    # Do not replace stored content with a model paraphrase.
+                    content,kind,slot=old['content'],old['kind'],old['slot']
+                else:slot=str(proposal.get('slot',''))[:80]
+                if relation=='update':self._invalidate(target,'superseded',False)
+                mid=self._put('long' if proposal.get('long_term') else 'mid',subject,content,kind,slot,evidence,now,due=due,
+                              target_id=target if relation=='support' else None)
                 if mid:
+                    if proposal.get('long_term') and relation=='support':
+                        db.execute("UPDATE memories SET layer='long',strength=?,strength_at=? WHERE id=?",(self.policy['long_initial'],stamp(now),mid))
                     inserted+=1
-                    if task=='weekly':
-                        for parent in proposal['memory_ids']:
-                            db.execute('INSERT OR IGNORE INTO lineage VALUES(?,?)',(parent,mid))
-            if proposals and not inserted:
-                raise ValueError('本批提炼没有可核对的有效证据，原始记录等待重试')
-            table,field = ('messages','processed') if task=='daily' else ('memories','weekly')
-            db.executemany(f'UPDATE {table} SET {field}=1 WHERE id=?',[(i,) for i in ids])
-            db.execute('INSERT INTO jobs VALUES(?,?,?,?)',(key,task,stamp(now),json.dumps(ids)))
+            db.executemany('UPDATE messages SET processed=1 WHERE id=?',[(i,) for i in ids])
+            db.execute('INSERT INTO jobs VALUES(?,?,?,?)',(key,'extract',stamp(now),json.dumps(ids)))
             self.bump()
             return inserted
 
@@ -297,6 +348,7 @@ class Store:
             row=self.db.execute('SELECT fingerprint FROM memories WHERE id=?',(mid,)).fetchone()
             if not row:continue
             self.db.execute('UPDATE memories SET state=? WHERE id=?',(state,mid))
+            self.db.execute('DELETE FROM memory_vectors WHERE memory_id=?',(mid,))
             if block_sources:
                 self.db.execute('INSERT OR IGNORE INTO tombstones VALUES(?,?)',(row[0],stamp()))
             queue.extend(r[0] for r in self.db.execute('SELECT child FROM lineage WHERE parent=?',(mid,)))
@@ -336,35 +388,69 @@ class Store:
     def maintain(self, now=None):
         now=now or datetime.now(UTC)
         with self.tx() as db:
-            n=db.execute("UPDATE memories SET state='archived' WHERE state='active' AND pinned=0 AND expires IS NOT NULL AND expires<?",(stamp(now),)).rowcount
-            # Unreferenced original messages only; no old-plugin import.
-            db.execute('DELETE FROM message_fts WHERE rowid IN (SELECT id FROM messages WHERE processed=1 AND occurred<? AND id NOT IN (SELECT message_id FROM evidence))',(stamp(now-timedelta(days=90)),))
-            db.execute('DELETE FROM messages WHERE processed=1 AND occurred<? AND id NOT IN (SELECT message_id FROM evidence)',(stamp(now-timedelta(days=90)),))
-            if n:self.bump()
+            changed=False;promoted=0
+            for row in db.execute("SELECT * FROM memories WHERE state IN ('active','archived','faded')").fetchall():
+                value=self._decay(row,now);state=row['state']
+                if not row['pinned']:
+                    if value<=0:state='faded'
+                    elif value<=self.policy['archive_threshold'] or (row['expires'] and row['expires']<=stamp(now)):state='archived'
+                # Old archived rows never resurrect just because policy settings changed.
+                changed|=(value!=row['strength'] or state!=row['state'])
+                db.execute('UPDATE memories SET strength=?,strength_at=?,state=? WHERE id=?',(value,stamp(now),state,row['id']))
+                promoted+=self._promote(row['id'],now)
+            if changed or promoted:self.bump()
+            # Leave evidence and credit history intact; raw cleanup never affects supported memories.
+            db.execute('DELETE FROM message_fts WHERE rowid IN (SELECT id FROM messages WHERE processed=1 AND occurred<? AND id NOT IN (SELECT message_id FROM evidence) AND id NOT IN (SELECT message_id FROM support_credits))',(stamp(now-timedelta(days=90)),))
+            db.execute('DELETE FROM messages WHERE processed=1 AND occurred<? AND id NOT IN (SELECT message_id FROM evidence) AND id NOT IN (SELECT message_id FROM support_credits)',(stamp(now-timedelta(days=90)),))
+            return promoted
 
     def search(self, query, *, limit=6, historical=False, raw=False, now=None):
-        now=now or datetime.now(UTC)
+        if not raw:raise ValueError('中长期记忆请使用语义检索；本接口仅查询原话')
         query_terms=terms(query)
         if not query_terms:return []
         expression=' OR '.join('"'+t+'"' for t in query_terms)
         with self.lock:
-            if raw:
-                rows=self.db.execute('SELECT m.*,bm25(message_fts) AS rank FROM message_fts JOIN messages m ON m.id=message_fts.rowid WHERE message_fts MATCH ? AND m.blocked=0 ORDER BY rank LIMIT ?', (expression,min(limit,10))).fetchall()
-                return [dict(r) for r in rows]
-            states="('active','archived')" if historical else "('active')"
-            rows=self.db.execute(f'SELECT m.*,bm25(memory_fts) AS rank FROM memory_fts JOIN memories m ON m.id=memory_fts.rowid WHERE memory_fts MATCH ? AND m.state IN {states} ORDER BY rank LIMIT 80',(expression,)).fetchall()
+            return [dict(r) for r in self.db.execute('SELECT m.*,bm25(message_fts) AS rank FROM message_fts JOIN messages m ON m.id=message_fts.rowid WHERE message_fts MATCH ? AND m.blocked=0 ORDER BY rank LIMIT ?',(expression,min(limit,10)))]
+
+    def _readable(self,row,now,historical=False):
+        if row['state'] not in (('active','archived') if historical else ('active',)):return False
+        value=self._decay(row,now)
+        if not row['pinned'] and (value<=0 or (not historical and (value<=self.policy['archive_threshold'] or (row['expires'] and row['expires']<=stamp(now))))):return False
+        return not row['conflicted']
+
+    def unindexed(self,space,limit=16):
+        with self.lock:
+            return [dict(r) for r in self.db.execute("SELECT m.* FROM memories m LEFT JOIN memory_vectors v ON v.memory_id=m.id AND v.namespace=? AND v.fingerprint=m.fingerprint WHERE m.state IN ('active','archived') AND v.memory_id IS NULL ORDER BY m.id LIMIT ?",(space,limit))]
+
+    def save_vector(self,row,space,vector):
+        with self.tx() as db:
+            current=db.execute("SELECT * FROM memories WHERE id=? AND fingerprint=? AND state IN ('active','archived','faded','conflicted')",(row['id'],row['fingerprint'])).fetchone()
+            if not current:return 0
+            # A changed dimension within the same namespace requires explicit provider reconfiguration.
+            old=db.execute('SELECT vector FROM memory_vectors WHERE namespace=? LIMIT 1',(space,)).fetchone()
+            if old and len(json.loads(old[0]))!=len(vector):raise ValueError('向量维度变化，请重建索引')
+            db.execute('INSERT OR REPLACE INTO memory_vectors VALUES(?,?,?,?)',(row['id'],space,row['fingerprint'],json.dumps(vector)))
+            return 1
+
+    def vector_search(self,space,vector,*,limit=6,historical=False,subject=None,minimum=.45,now=None):
+        now=now or datetime.now(UTC)
+        with self.lock:
             scored=[]
-            for r in rows:
-                if not historical and r['expires'] and r['expires']<stamp(now):continue
-                age=max(0,(now-datetime.fromisoformat(r['confirmed'])).total_seconds()/86400)
-                faded_days=max(0,(now-datetime.fromisoformat(r['fade'])).total_seconds()/86400) if r['fade'] else 0
-                score=-r['rank']*max(.2,math.exp(-faded_days/90))
-                score+=.001/(1+age/30)+(.0001 if r['layer']=='long' else 0)
-                item=dict(r);item['sources']=[dict(e) for e in self.db.execute('SELECT m.id,m.name,m.subject,m.session,m.occurred,e.quote FROM evidence e JOIN messages m ON m.id=e.message_id WHERE e.memory_id=? AND m.blocked=0 LIMIT 4',(r['id'],))]
-                scored.append((score,item))
-            scored.sort(key=lambda p:p[0],reverse=True)
-            result,seen=[],set()
-            for _,item in scored:
+            for row in self.db.execute('SELECT m.*,v.vector FROM memories m JOIN memory_vectors v ON m.id=v.memory_id AND m.fingerprint=v.fingerprint WHERE v.namespace=?',(space,)):
+                if subject and row['subject']!=subject:continue
+                if not self._readable(row,now,historical):continue
+                other=json.loads(row['vector'])
+                if len(other)!=len(vector):continue
+                similarity=sum(a*b for a,b in zip(vector,other))
+                if similarity<minimum:continue
+                item=dict(row);item.pop('vector');item['strength']=self._decay(row,now)
+                if historical and not row['pinned'] and (item['strength']<=self.policy['archive_threshold'] or (row['expires'] and row['expires']<=stamp(now))):item['state']='archived'
+                item['sources']=[dict(e) for e in self.db.execute('SELECT m.id,m.name,m.subject,m.session,m.occurred,e.quote FROM evidence e JOIN messages m ON m.id=e.message_id WHERE e.memory_id=? AND m.blocked=0 ORDER BY m.occurred DESC LIMIT 4',(row['id'],))]
+                item['similarity']=similarity
+                scored.append((similarity,item['strength'],item))
+            scored.sort(key=lambda p:(p[0],p[1]),reverse=True)
+            result=[];seen=set()
+            for _,_,item in scored:
                 if item['fingerprint'] in seen:continue
                 seen.add(item['fingerprint']);result.append(item)
                 if len(result)>=limit:break
@@ -372,7 +458,7 @@ class Store:
 
     def core(self, subject, now=None):
         with self.lock:
-            return [dict(r) for r in self.db.execute("SELECT * FROM memories WHERE subject=? AND layer='long' AND state='active' AND (pinned=1 OR slot IN ('称呼','姓名','name','address','称呼边界')) AND (expires IS NULL OR expires>=?) ORDER BY pinned DESC,confirmed DESC LIMIT 2",(subject,stamp(now)))]
+            return [dict(r) for r in self.db.execute("SELECT * FROM memories WHERE subject=? AND layer='long' AND state='active' AND (pinned=1 OR slot IN ('称呼','姓名','name','address','称呼边界')) AND (expires IS NULL OR expires>=?) ORDER BY pinned DESC,confirmed DESC LIMIT 2",(subject,stamp(now))) if self._readable(r,now or datetime.now(UTC))]
 
     def record_usage(self, task, success, usage=None, error=''):
         def read(k):
@@ -384,6 +470,8 @@ class Store:
     def status(self):
         with self.lock:
             return {'messages':self.db.execute('SELECT count(*) FROM messages WHERE blocked=0').fetchone()[0],
+                    'queued':self.db.execute('SELECT count(*) FROM messages WHERE blocked=0 AND processed=0 AND eligible=1').fetchone()[0],
+                    'vectors':self.db.execute('SELECT count(*) FROM memory_vectors').fetchone()[0],
                     'pending':self.db.execute('SELECT count(*) FROM messages WHERE blocked=0 AND processed=0').fetchone()[0],
                     'memories':[dict(r) for r in self.db.execute('SELECT layer,state,count(*) AS count FROM memories GROUP BY layer,state')],
                     'usage':dict(self.db.execute('SELECT count(*) AS calls,sum(input_tokens) AS input_tokens,sum(cache_tokens) AS cached_input_tokens,sum(output_tokens) AS output_tokens FROM usage').fetchone()),
