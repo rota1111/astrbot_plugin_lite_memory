@@ -23,12 +23,12 @@ https://github.com/rota1111/astrbot_plugin_lite_memory
 
 先在 AstrBot 模型管理中配置聊天模型和 Embedding 模型，再填写插件配置：
 
-| 配置 | 用途 | 默认值 |
+| 配置 | 用途 | 填写说明 |
 |---|---|---|
-| `summary_provider_id` | 提炼记忆，判断新原话与旧记忆的关系 | `deepseek/deepseek-flash` |
-| `embedding_provider_id` | 将记忆和查询转换成向量 | 空，需填写 |
+| `summary_provider_id` | 提炼记忆，判断新原话与旧记忆的关系 | 已配置的聊天模型提供商 ID |
+| `embedding_provider_id` | 将记忆和查询转换成向量 | 已配置的 Embedding 提供商 ID |
 
-这里填写的是 **AstrBot 提供商 ID**，必须对应自己已配置的模型。聊天模型不能代替 Embedding 模型；例如提供商 ID 为 `openai_embedding`，不代表必须使用 OpenAI 服务。
+这里填写的是 **AstrBot 提供商 ID**，必须对应自己已配置的模型。插件不要求使用特定厂商或模型，聊天模型不能代替 Embedding 模型。
 
 完成配置后，通过 `/memory status` 检查模型、索引及压缩监听状态。已有未整理原话可执行 `/memory extract`。
 
@@ -116,16 +116,16 @@ https://github.com/rota1111/astrbot_plugin_lite_memory
 以下命令仅管理员可用：
 
 ```text
-/memory status                  查看记忆、队列、索引和模型用量
-/memory recall 饮食              语义查询有效记忆
-/memory history 古诗推送          查询包含归档记录的历史记忆
-/memory sources 香菜              按关键词查看原话
-/memory remember 我不吃香菜        建立普通长期记忆
-/memory pin 不要叫我鱼片  建立免衰减记忆
-/memory edit 12 我现在吃香菜了  替代指定记忆
-/memory forget 12                主动忘记指定记忆
-/memory extract                   将未整理原话入队并提炼
-/memory index                   补算一批向量，剩余由后台继续
+/memory status                     查看记忆、队列、索引和模型用量
+/memory recall <查询内容>          语义查询有效记忆
+/memory history <查询内容>         查询包含归档记录的历史记忆
+/memory sources <关键词>           按关键词查看原话
+/memory remember <记忆内容>        建立普通长期记忆
+/memory pin <记忆内容>             建立免衰减记忆
+/memory edit <编号> <新内容>        替代指定记忆
+/memory forget <编号>              主动忘记指定记忆
+/memory extract                    将未整理原话入队并提炼
+/memory index                      补算一批向量，剩余由后台继续
 ```
 
 Bot 可使用两个只读工具：`lite_memory_recall` 查询记忆，`lite_memory_sources` 查看原话。查询工具不负责修改或保存记忆。
