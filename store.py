@@ -997,15 +997,8 @@ class Store:
     def panel_status(self, space=None):
         with self.lock:
             counts = {
-                "short": self.db.execute(
-                    "SELECT count(*) FROM messages WHERE blocked=0"
-                ).fetchone()[0],
-                "mid": self.db.execute(
-                    "SELECT count(*) FROM memories WHERE layer='mid'"
-                ).fetchone()[0],
-                "long": self.db.execute(
-                    "SELECT count(*) FROM memories WHERE layer='long'"
-                ).fetchone()[0],
+                layer: self.panel_records(layer, size=1)["total"]
+                for layer in ("short", "mid", "long")
             }
             return {
                 "counts": counts,
@@ -1064,6 +1057,7 @@ class Store:
         args = []
         if layer == "short":
             table = "messages"
+            clauses.append("processed=0")
             if state not in ("", "pending", "queued", "processed", "blocked"):
                 raise ValueError("状态错误")
             if state == "blocked":
@@ -1108,18 +1102,25 @@ class Store:
             args.append(self._like(subject))
         where = " AND ".join(clauses) or "1=1"
         with self.lock:
-            total = self.db.execute(
-                f"SELECT count(*) FROM {table} WHERE {where}", args
-            ).fetchone()[0]
-            rows = self.db.execute(
-                f"SELECT {columns} FROM {table} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
-                [*args, size, (page - 1) * size],
-            ).fetchall()
             now = datetime.now(UTC)
-            items = [
-                dict(r) if layer == "short" else self._panel_memory(r, now)
-                for r in rows
-            ]
+            if layer == "short":
+                total = self.db.execute(
+                    f"SELECT count(*) FROM {table} WHERE {where}", args
+                ).fetchone()[0]
+                rows = self.db.execute(
+                    f"SELECT {columns} FROM {table} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                    [*args, size, (page - 1) * size],
+                ).fetchall()
+                items = [dict(r) for r in rows]
+            else:
+                rows = self.db.execute(
+                    f"SELECT {columns} FROM {table} WHERE {where} ORDER BY {order}", args
+                ).fetchall()
+                # Evaluate decay at read time, even before background maintenance.
+                visible = [self._panel_memory(r, now) for r in rows]
+                visible = [r for r in visible if r["state"] != "faded"]
+                total = len(visible)
+                items = visible[(page - 1) * size : page * size]
             for item in items:
                 item["preview"] = item.pop("content")[:240]
             return {

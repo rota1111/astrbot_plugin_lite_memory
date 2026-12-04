@@ -26,7 +26,7 @@
 <div class="table-scroll"><table><thead><tr><th>人物 / 编号</th><th>内容</th><th>状态 / 强度</th><th>记录时间</th><th>来源</th></tr></thead><tbody id="rows"><tr><td colspan="5" class="empty">正在读取记忆…</td></tr></tbody></table></div>
 <footer><div><span id="total">—</span><span id="busy" role="status"></span></div><div class="pager"><button class="button" id="previous" disabled>上一页</button><span id="page-label">1 / 1</span><button class="button" id="next" disabled>下一页</button></div></footer>
 </section>
-<p class="hint">此页面只读，不会触发模型调用或修改记忆。内容筛选用于浏览，Bot 的语义召回仍由向量检索完成。自然遗忘只停止召回；主动忘记的内容在这里也会遮盖。</p>
+<p class="hint">此页面只读，不会触发模型调用或修改记忆。内容筛选用于浏览，Bot 的语义召回仍由向量检索完成。已整理的短期原话和已自然遗忘的记忆不在列表显示；原话证据仍可在记忆详情查看。主动忘记的内容遮盖显示。</p>
 </main>
 <dialog id="detail"><div class="dialog-head"><h2 id="detail-title">记忆详情</h2><button class="button" id="close-detail" aria-label="关闭详情">关闭</button></div><div class="dialog-body" id="detail-body"></div></dialog>
 <script>
@@ -68,7 +68,7 @@ async function loadStatus(){
  $('health').replaceChildren(...items.map(x=>el('span',x)));
 }
 function stateOptions(){
- const options=layer==='short'?['','pending','queued','processed','blocked']:['','active','archived','faded','conflicted','superseded','forgotten'];
+ const options=layer==='short'?['','pending','queued','blocked']:['','active','archived','conflicted','superseded','forgotten'];
  $('state').replaceChildren(...options.map(value=>{const option=el('option',value?labels[value]:'全部状态');option.value=value;return option;}));
 }
 function renderRows(items){

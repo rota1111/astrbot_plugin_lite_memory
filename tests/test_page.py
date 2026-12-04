@@ -44,13 +44,23 @@ class PageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call('records'))[0],503)
 
     async def test_counts_and_paginated_short_records_no_model(self):
+        self.store.capture('pending','user','test:user:1','A','chat','待整理资料')
         code,payload=await self.call('status');self.assertEqual(code,200)
         self.assertEqual(payload['data']['counts'],{'short':1,'mid':0,'long':1})
         code,payload=await self.call('records','layer=short&size=1&page=1')
         self.assertEqual(code,200);self.assertEqual(payload['data']['total'],1)
         self.assertNotIn('content',payload['data']['items'][0])
-        self.assertIn('<img',payload['data']['items'][0]['preview'])
+        self.assertIn('待整理',payload['data']['items'][0]['preview'])
         self.assertEqual((await self.call('records','layer=short&size=1&page=2'))[1]['data']['items'],[])
+
+    async def test_hidden_processed_and_decayed_records(self):
+        self.assertEqual(self.store.panel_records('short')['total'],0)
+        self.assertEqual(self.store.panel_records('short',state='processed')['total'],0)
+        with self.store.tx():
+            self.store.db.execute("UPDATE memories SET strength=0 WHERE id=?",(self.mid,))
+        self.assertEqual(self.store.panel_records('long')['total'],0)
+        self.assertEqual(self.store.panel_status()['counts']['long'],0)
+        self.assertIsNotNone(self.store.panel_detail('long',self.mid))
 
     async def test_memory_detail_includes_provenance_not_vectors(self):
         code,payload=await self.call('detail',f'layer=long&id={self.mid}')
