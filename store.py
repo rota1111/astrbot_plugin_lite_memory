@@ -7,12 +7,11 @@ import re
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from zoneinfo import ZoneInfo
 
 SH = ZoneInfo("Asia/Shanghai")
-UTC = timezone.utc
 try:
     from .policy import policy
 except ImportError:
@@ -107,6 +106,11 @@ class Store:
           memory_id INTEGER NOT NULL REFERENCES memories(id),
           message_id INTEGER NOT NULL REFERENCES messages(id),quote TEXT NOT NULL,
           PRIMARY KEY(memory_id,message_id));
+        CREATE TABLE IF NOT EXISTS recall_hits(
+          message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+          memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+          PRIMARY KEY(message_id,memory_id));
+        CREATE INDEX IF NOT EXISTS recall_hits_memory ON recall_hits(memory_id);
         CREATE TABLE IF NOT EXISTS lineage(
           parent INTEGER NOT NULL REFERENCES memories(id),child INTEGER NOT NULL REFERENCES memories(id),
           PRIMARY KEY(parent,child));
@@ -412,6 +416,9 @@ class Store:
                 (fp,),
             ).fetchone()
         )
+        # A naturally forgotten fact may be learned anew, never merged or credited.
+        if existing is not None and not explicit and self._decay(existing, now) <= 0:
+            existing = None
         confirmed = max(
             (
                 self.db.execute(
@@ -529,17 +536,80 @@ class Store:
         self._promote(mid, now)
         return mid
 
-    def candidates(self, subjects, limit=40):
-        # Source reconciliation is background extraction, not per-turn retrieval.
-        # Keep a bounded same-person ledger so semantic paraphrases can be reinforced.
+    def mark_recalled(self, event_key, subject, session, memory_ids, now=None):
+        """Persist bounded candidates for raw user messages; never alter strength."""
+        now = now or datetime.now(UTC)
+        prefix = event_key + ":chunk:"
+        with self.tx() as db:
+            sources = db.execute(
+                "SELECT id FROM messages WHERE subject=? AND session=? AND role='user' "
+                "AND processed=0 AND blocked=0 AND (event_key=? OR substr(event_key,1,?)=?)",
+                (subject, session, event_key, len(prefix), prefix),
+            ).fetchall()
+            for mid in dict.fromkeys(memory_ids):
+                row = db.execute(
+                    "SELECT * FROM memories WHERE id=? AND subject=? AND state IN ('active','archived')",
+                    (mid, subject),
+                ).fetchone()
+                if row is None or self._decay(row, now) <= 0:
+                    continue
+                for source in sources:
+                    db.execute(
+                        "INSERT OR IGNORE INTO recall_hits SELECT ?,? WHERE "
+                        "(SELECT count(*) FROM recall_hits WHERE message_id=?)<12",
+                        (source["id"], mid, source["id"]),
+                    )
+
+    def candidates(self, subjects, limit=40, *, message_ids=None, now=None):
+        """Reconcile only batch-linked hits when message IDs are supplied."""
+        now = now or datetime.now(UTC)
         with self.lock:
+            linked = {}
+            if message_ids is not None:
+                ids = list(dict.fromkeys(message_ids))
+                if not ids:
+                    return []
+                slots = ",".join("?" for _ in ids)
+                for hit in self.db.execute(
+                    f"SELECT h.memory_id,h.message_id FROM recall_hits h "
+                    f"JOIN messages m ON m.id=h.message_id JOIN memories r ON r.id=h.memory_id "
+                    f"WHERE h.message_id IN ({slots}) AND m.blocked=0 AND m.processed=0 "
+                    "AND m.role='user' AND m.subject=r.subject",
+                    ids,
+                ):
+                    linked.setdefault(hit["memory_id"], []).append(hit["message_id"])
+                if not linked:
+                    return []
             result = []
             for subject in sorted(subjects):
                 rows = self.db.execute(
-                    "SELECT id,subject,content,kind,slot,state,confirmed FROM memories WHERE subject=? AND state IN ('active','archived','faded','conflicted') ORDER BY confirmed DESC LIMIT ?",
-                    (subject, limit),
+                    "SELECT * FROM memories WHERE subject=? AND state IN ('active','archived','conflicted') ORDER BY confirmed DESC",
+                    (subject,),
                 )
-                result.extend(dict(r) for r in rows)
+                count = 0
+                for row in rows:
+                    if (
+                        message_ids is not None and row["id"] not in linked
+                    ) or self._decay(row, now) <= 0:
+                        continue
+                    item = {
+                        k: row[k]
+                        for k in (
+                            "id",
+                            "subject",
+                            "content",
+                            "kind",
+                            "slot",
+                            "state",
+                            "confirmed",
+                        )
+                    }
+                    if message_ids is not None:
+                        item["recalled_by"] = sorted(linked[row["id"]])
+                    result.append(item)
+                    count += 1
+                    if count >= limit:
+                        break
             return result[:80]
 
     def commit_batch(self, task, rows, proposals, revision, now=None, candidates=()):
@@ -608,10 +678,10 @@ class Store:
                         raise ValueError("同一批对同一旧记忆只能提出一个合并后的关系")
                     targets_seen.add(target)
                     old = db.execute(
-                        "SELECT * FROM memories WHERE id=? AND subject=? AND state IN ('active','archived','faded','conflicted')",
+                        "SELECT * FROM memories WHERE id=? AND subject=? AND state IN ('active','archived','conflicted')",
                         (target, subject),
                     ).fetchone()
-                    if not old or subject == "bot":
+                    if not old or subject == "bot" or self._decay(old, now) <= 0:
                         raise ValueError("仅用户新证据可支持或修订本人记忆")
                     if relation == "support" and old["conflicted"]:
                         raise ValueError("冲突记忆需要明确修订，不能直接增强")
@@ -1114,7 +1184,8 @@ class Store:
                 items = [dict(r) for r in rows]
             else:
                 rows = self.db.execute(
-                    f"SELECT {columns} FROM {table} WHERE {where} ORDER BY {order}", args
+                    f"SELECT {columns} FROM {table} WHERE {where} ORDER BY {order}",
+                    args,
                 ).fetchall()
                 # Evaluate decay at read time, even before background maintenance.
                 visible = [self._panel_memory(r, now) for r in rows]

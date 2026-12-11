@@ -30,7 +30,7 @@ def sanitize(text):
     )
 
 
-@register("LiteMemory", "rota", "压缩提炼、强度遗忘与中长期语义检索", "0.3.0")
+@register("LiteMemory", "rota", "压缩提炼、强度遗忘与中长期语义检索", "0.4.0")
 class LiteMemory(Star):
     def __init__(self, context: Context, config: dict):
         super().__init__(context)
@@ -63,7 +63,9 @@ class LiteMemory(Star):
             compression.install(self, self._compressed, self._compression_boundary)
             self.bridge_installed = True
         except Exception:
-            logger.exception("[LiteMemory] 压缩桥接不可用；可用 /memory extract 手动提炼")
+            logger.exception(
+                "[LiteMemory] 压缩桥接不可用；可用 /memory extract 手动提炼"
+            )
         self.worker = asyncio.create_task(
             self._worker(), name="lite-memory-maintenance"
         )
@@ -195,7 +197,7 @@ class LiteMemory(Star):
                         )
             try:
                 await asyncio.wait_for(self.wakeup.wait(), timeout=60)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
 
     async def _lookup(self, query, **kwargs):
@@ -203,7 +205,7 @@ class LiteMemory(Star):
         try:
             rows = await self.semantic.search(query, **kwargs)
             status = "ok" if rows else "no_match"
-        except asyncio.TimeoutError:
+        except TimeoutError:
             rows = []
             status = "timeout"
         except IndexNotReady:
@@ -265,6 +267,23 @@ class LiteMemory(Star):
         except Exception:
             logger.exception("[LiteMemory] 消息记录失败")
 
+    async def _mark_recalled(self, event, rows):
+        if not rows:
+            return
+        try:
+            subject, session, key = self.identity(event)
+            await asyncio.to_thread(
+                self.store.mark_recalled,
+                key,
+                subject,
+                session,
+                [r["id"] for r in rows],
+            )
+        except Exception:
+            logger.exception(
+                "[LiteMemory] Recall candidate linking failed; chat continues"
+            )
+
     @filter.on_llm_request(priority=-30)
     async def inject(self, event: AstrMessageEvent, req):
         if self.stopped or not self.config.get("enabled", True):
@@ -295,6 +314,7 @@ class LiteMemory(Star):
             rows = await self._search(
                 query, limit=max(1, min(6, int(self.config.get("recall_limit", 6))))
             )
+            await self._mark_recalled(event, rows)
             core = await asyncio.to_thread(self.store.core, subject)
             unique = {r["id"]: r for r in core + rows}
             memo = context_text(
@@ -348,6 +368,8 @@ class LiteMemory(Star):
             return "记忆已停用"
         rows, status = await self._lookup(query, limit=6, historical=historical)
         if rows:
+            await self._capture(event)
+            await self._mark_recalled(event, rows)
             return context_text(rows, 3000)
         explanations = {
             "no_match": "查询成功，但本记忆库没有足够相关的可召回记录。这是未命中，不是接口失败。",

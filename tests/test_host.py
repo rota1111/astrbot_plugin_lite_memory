@@ -52,6 +52,17 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         await self.plugin.inject(Event('晚饭吃什么',session='qq:FriendMessage:new',mid='2'),req)
         self.assertIn('不吃香菜',req.system_prompt);self.assertEqual(req.contexts,[])
 
+    async def test_injection_and_tool_persist_candidates_without_credit(self):
+        await self.remember()
+        await self.plugin.semantic.index()
+        before=dict(self.plugin.store.db.execute('SELECT * FROM memories').fetchone())
+        event=Event('晚饭吃什么',mid='recall-new')
+        await self.plugin.inject(event,SimpleNamespace(system_prompt='',contexts=[]))
+        self.assertIn('不吃香菜',await self.plugin.recall(event,'饮食'))
+        hits=self.plugin.store.db.execute('SELECT * FROM recall_hits').fetchall()
+        self.assertEqual(len(hits),1)
+        self.assertEqual(dict(self.plugin.store.db.execute('SELECT * FROM memories').fetchone()),before)
+
     async def test_non_admin_cannot_modify(self):
         output=[x async for x in self.plugin._command(Event('/memory remember 不吃香菜',admin=False))]
         self.assertIn('仅限管理员',output[0]);self.assertEqual(self.plugin.store.status()['memories'],[])
