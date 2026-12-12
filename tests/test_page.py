@@ -46,7 +46,7 @@ class PageTests(unittest.IsolatedAsyncioTestCase):
     async def test_counts_and_paginated_short_records_no_model(self):
         self.store.capture('pending','user','test:user:1','A','chat','待整理资料')
         code,payload=await self.call('status');self.assertEqual(code,200)
-        self.assertEqual(payload['data']['counts'],{'short':1,'mid':0,'long':1})
+        self.assertEqual(payload['data']['counts'],{'short':1,'mid':0,'long':1,'self':0,'interaction':0})
         code,payload=await self.call('records','layer=short&size=1&page=1')
         self.assertEqual(code,200);self.assertEqual(payload['data']['total'],1)
         self.assertNotIn('content',payload['data']['items'][0])

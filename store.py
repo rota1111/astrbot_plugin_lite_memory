@@ -13,8 +13,10 @@ from zoneinfo import ZoneInfo
 
 SH = ZoneInfo("Asia/Shanghai")
 try:
+    from .growth import RULES, SCHEMA, Growth
     from .policy import policy
 except ImportError:
+    from growth import RULES, SCHEMA, Growth
     from policy import policy
 
 KINDS = {"temporary", "event", "preference", "fact", "agreement", "experience"}
@@ -78,7 +80,7 @@ def stated_date(quote, occurred):
     return None
 
 
-class Store:
+class Store(Growth):
     def __init__(self, path, config=None):
         self.policy = policy(config)
         self.lock = threading.RLock()
@@ -127,6 +129,7 @@ class Store:
         """)
         self.db.commit()
         self._migrate(path)
+        self.db.executescript(SCHEMA)
         self._normalize_subjects(path)
 
     @contextmanager
@@ -612,7 +615,17 @@ class Store:
                         break
             return result[:80]
 
-    def commit_batch(self, task, rows, proposals, revision, now=None, candidates=()):
+    def commit_batch(
+        self,
+        task,
+        rows,
+        proposals,
+        revision,
+        now=None,
+        candidates=(),
+        reflections=(),
+        growth_candidates=(),
+    ):
         if task not in ("daily", "extract"):
             raise ValueError("长期晋升为纯规则，不接受模型提案")
         now = now or datetime.now(UTC)
@@ -749,6 +762,7 @@ class Store:
                             (self.policy["long_initial"], stamp(now), mid),
                         )
                     inserted += 1
+            self.apply_growth(reflections, available, growth_candidates, now)
             db.executemany(
                 "UPDATE messages SET processed=1 WHERE id=?", [(i,) for i in ids]
             )
@@ -896,11 +910,11 @@ class Store:
                 self.bump()
             # Leave evidence and credit history intact; raw cleanup never affects supported memories.
             db.execute(
-                "DELETE FROM message_fts WHERE rowid IN (SELECT id FROM messages WHERE processed=1 AND occurred<? AND id NOT IN (SELECT message_id FROM evidence) AND id NOT IN (SELECT message_id FROM support_credits))",
+                "DELETE FROM message_fts WHERE rowid IN (SELECT id FROM messages WHERE processed=1 AND occurred<? AND id NOT IN (SELECT message_id FROM evidence) AND id NOT IN (SELECT message_id FROM growth_sources) AND id NOT IN (SELECT message_id FROM support_credits))",
                 (stamp(now - timedelta(days=90)),),
             )
             db.execute(
-                "DELETE FROM messages WHERE processed=1 AND occurred<? AND id NOT IN (SELECT message_id FROM evidence) AND id NOT IN (SELECT message_id FROM support_credits)",
+                "DELETE FROM messages WHERE processed=1 AND occurred<? AND id NOT IN (SELECT message_id FROM evidence) AND id NOT IN (SELECT message_id FROM growth_sources) AND id NOT IN (SELECT message_id FROM support_credits)",
                 (stamp(now - timedelta(days=90)),),
             )
             return promoted
@@ -1068,7 +1082,7 @@ class Store:
         with self.lock:
             counts = {
                 layer: self.panel_records(layer, size=1)["total"]
-                for layer in ("short", "mid", "long")
+                for layer in ("short", "mid", "long", *RULES)
             }
             return {
                 "counts": counts,
@@ -1111,7 +1125,7 @@ class Store:
         self, layer="short", query="", state="", subject="", page=1, size=20
     ):
         if (
-            layer not in ("short", "mid", "long")
+            layer not in ("short", "mid", "long", *RULES)
             or not 1 <= page <= 100000
             or not 1 <= size <= 50
         ):
@@ -1123,6 +1137,26 @@ class Store:
             or len(subject) > 200
         ):
             raise ValueError("搜索过长")
+        if layer in RULES:
+            if state not in ("", "active", "learning"):
+                raise ValueError("状态错误")
+            rows = [
+                r
+                for r in self.growth_rows(datetime.now(UTC), layer=layer)
+                if (not state or state == r["state"])
+                and query.casefold() in r["content"].casefold()
+                and subject.casefold() in r["subject"].casefold()
+            ]
+            items = rows[(page - 1) * size : page * size]
+            for item in items:
+                item["preview"] = item.pop("content")
+            return {
+                "items": items,
+                "total": len(rows),
+                "page": page,
+                "size": size,
+                "layer": layer,
+            }
         clauses = []
         args = []
         if layer == "short":
@@ -1204,11 +1238,13 @@ class Store:
 
     def panel_detail(self, layer, record_id):
         if (
-            layer not in ("short", "mid", "long")
+            layer not in ("short", "mid", "long", *RULES)
             or type(record_id) is not int
             or record_id <= 0
         ):
             raise ValueError("参数无效")
+        if layer in RULES:
+            return self.growth_detail(layer, record_id)
         with self.lock:
             if layer == "short":
                 row = self.db.execute(

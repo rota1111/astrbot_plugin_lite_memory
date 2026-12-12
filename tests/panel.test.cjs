@@ -16,7 +16,7 @@ async function run() {
   window.AstrBotPluginPage = {apiGet:async (path, params) => {
     calls.push([path, params]);
     if(fail) throw new Error('test failure');
-    if(path.endsWith('/status')) return {counts:{short:21,mid:1,long:1},indexed:2,queued:1,compression_bridge:true};
+    if(path.endsWith('/status')) return {counts:{short:21,mid:1,long:1,self:2,interaction:3},indexed:2,queued:1,compression_bridge:true};
     if(path.endsWith('/records')) return {items:[record],total:params.layer==='short'?21:1,page:params.page,size:20};
     if(path.endsWith('/detail')) return {record:{...record,content:'<script>unsafe</script>',kind:'fact'},sources:[{id:2,name:'A',subject:'test:user:1',quote:'<img src=x>',occurred:record.confirmed}],source_count:1};
   }};
@@ -38,6 +38,11 @@ async function run() {
   assert.match(document.getElementById('detail-body').textContent,/<script>unsafe/);
   assert.equal(document.querySelectorAll('img').length,0);
   document.getElementById('close-detail').click();assert.equal(dialog.open,false);
+  for(const layer of ['self','interaction']){
+    document.querySelector('[data-layer="'+layer+'"]').click();await tick();
+    assert.equal(calls.at(-1)[1].layer,layer);
+    assert.match(document.getElementById('state').textContent,/待证实/);
+  }
   fail = true;document.getElementById('refresh').click();await tick();
   assert.match(document.getElementById('notice').textContent,/登录/);
   assert.match(document.getElementById('rows').textContent,/读取失败/);
