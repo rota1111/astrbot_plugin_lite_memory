@@ -52,6 +52,13 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         await self.plugin.inject(Event('晚饭吃什么',session='qq:FriendMessage:new',mid='2'),req)
         self.assertIn('不吃香菜',req.system_prompt);self.assertEqual(req.contexts,[])
 
+    async def test_topic_switch_keeps_history_out_of_automatic_search(self):
+        req = SimpleNamespace(system_prompt="", contexts=[{"role": "user", "content": "想学日语"}])
+        with patch.object(self.plugin.semantic, "search", return_value=[]) as search:
+            await self.plugin.inject(Event("晚饭吃什么"), req)
+            search.assert_awaited_once_with("晚饭吃什么", limit=6)
+        self.assertEqual(req.contexts, [{"role": "user", "content": "想学日语"}])
+
     async def test_injection_and_tool_persist_candidates_without_credit(self):
         await self.remember()
         await self.plugin.semantic.index()

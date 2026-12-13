@@ -291,26 +291,7 @@ class LiteMemory(Star):
         try:
             await self._capture(event)
             subject, _, _ = self.identity(event)
-            text = event.get_message_str()
-            recent = []
-            for message in (getattr(req, "contexts", None) or [])[-6:]:
-                role = (
-                    message.get("role")
-                    if isinstance(message, dict)
-                    else getattr(message, "role", None)
-                )
-                content = (
-                    message.get("content")
-                    if isinstance(message, dict)
-                    else getattr(message, "content", None)
-                )
-                if role == "user" and isinstance(content, str):
-                    recent.append(content[-300:])
-            query = (
-                ("近期话题：" + "；".join(recent[-2:]) + "\n当前消息：" + text)
-                if recent
-                else text
-            )
+            query = event.get_message_str().strip()
             rows = await self._search(
                 query, limit=max(1, min(6, int(self.config.get("recall_limit", 6))))
             )
