@@ -167,8 +167,10 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         manager=ContextManager(ContextConfig(max_context_tokens=1000,llm_compress_provider=Provider()))
         messages=[Message(role="system",content="persona"),Message(role="user",content="old"),Message(role="assistant",content="answer"),Message(role="user",content="current")]
         with patch.object(manager.token_counter,"count_tokens",side_effect=lambda msgs,usage=0:usage or len(msgs)*20):
+            self.assertIs(await manager.process(messages,499),messages)
+            self.assertFalse(deferred.jobs)
             for mismatch in (True,False):
-                result=await asyncio.wait_for(manager.process(messages,850),1)
+                result=await asyncio.wait_for(manager.process(messages,500),1)
                 self.assertIs(result,messages)
                 self.assertEqual(self.plugin.store.status()["queued"],0)
                 job=next(iter(deferred.jobs.values()))

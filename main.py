@@ -30,7 +30,7 @@ def sanitize(text):
     )
 
 
-@register("LiteMemory", "rota", "压缩提炼、强度遗忘与中长期语义检索", "0.6.0")
+@register("LiteMemory", "rota", "压缩提炼、强度遗忘与中长期语义检索", "0.6.1")
 class LiteMemory(Star):
     def __init__(self, context: Context, config: dict):
         super().__init__(context)

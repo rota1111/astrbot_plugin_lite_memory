@@ -110,7 +110,7 @@ async def process(base, manager, messages, event, args, kwargs):
         manager.revision = local.revision
         return result
     if (
-        total >= maximum * 0.70
+        total >= maximum * 0.50
         and not job
         and len(jobs) < 16
         and sum(m.role == "user" for m in history) > 1
