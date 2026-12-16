@@ -30,7 +30,7 @@ def sanitize(text):
     )
 
 
-@register("LiteMemory", "rota", "压缩提炼、强度遗忘与中长期语义检索", "0.5.0")
+@register("LiteMemory", "rota", "压缩提炼、强度遗忘与中长期语义检索", "0.5.1")
 class LiteMemory(Star):
     def __init__(self, context: Context, config: dict):
         super().__init__(context)
@@ -77,11 +77,11 @@ class LiteMemory(Star):
     @filter.on_agent_begin()
     async def agent_begin(self, event: AstrMessageEvent, run_context):
         if not self.stopped and self.config.get("enabled", True):
-            compression.active_event.set((event, run_context))
+            compression.bind(event, run_context)
 
     @filter.on_agent_done()
     async def agent_done(self, event: AstrMessageEvent, run_context, resp):
-        compression.active_event.set(None)
+        compression.unbind(run_context)
 
     async def _compression_boundary(self, event):
         if (
@@ -243,7 +243,27 @@ class LiteMemory(Star):
             event.set_extra(MARKER, key)
         return subject, session, key
 
+    @staticmethod
+    def _internal(event):
+        from .deferred import internal
+
+        return (
+            internal.get()
+            or bool(event.get_extra("cron_job"))
+            or event.get_message_str()
+            .lstrip()
+            .startswith(
+                (
+                    "<system_reminder>\n# CRON JOB CONTEXT",
+                    "Generate a summary of our previous conversation history.\n<extra_instruction>",
+                    "Our previous history conversation summary:",
+                )
+            )
+        )
+
     async def _capture(self, event):
+        if self._internal(event):
+            return
         if self.stopped or not self.config.get("enabled", True):
             return
         text = event.get_message_str().strip()
@@ -286,6 +306,8 @@ class LiteMemory(Star):
 
     @filter.on_llm_request(priority=-30)
     async def inject(self, event: AstrMessageEvent, req):
+        if self._internal(event):
+            return
         if self.stopped or not self.config.get("enabled", True):
             return
         try:
@@ -314,6 +336,8 @@ class LiteMemory(Star):
 
     @filter.on_llm_response()
     async def response(self, event: AstrMessageEvent, resp):
+        if self._internal(event):
+            return
         if (
             self.stopped
             or not self.config.get("enabled", True)

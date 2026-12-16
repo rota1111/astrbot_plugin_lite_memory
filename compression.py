@@ -7,10 +7,28 @@ Only a changed context queues durable raw messages. No model calls in this path.
 
 import functools
 import json
+import weakref
 from contextvars import ContextVar
 
 active_event = ContextVar("lite_memory_compression_event", default=None)
 listeners = {}
+runners = weakref.WeakValueDictionary()
+
+
+def bind(event, runner):
+    active_event.set((event, runner))
+    if runner is not None and hasattr(runner, "context"):
+        try:
+            runners[id(runner)] = runner
+        except TypeError:
+            pass
+
+
+def unbind(runner):
+    runners.pop(id(runner), None)
+    active_event.set(None)
+
+
 original = None
 wrapper = None
 
@@ -48,6 +66,11 @@ def install(owner, callback, boundary):
                 and getattr(run_context, "messages", None) is not messages
             ):
                 event = None
+        if event is None:
+            for runner in list(runners.values()):
+                if getattr(runner, "messages", None) is messages:
+                    event = getattr(runner.context, "event", None)
+                    break
         if event is not None:
             for callback, get_boundary in list(listeners.values()):
                 try:
@@ -57,7 +80,14 @@ def install(owner, callback, boundary):
 
                     logger.exception("[LiteMemory] 压缩前原话边界保存失败")
         before = signature(messages) if hooks else None
-        result = await base(manager, messages, *args, **kwargs)
+        if hooks:
+            from . import deferred
+
+            result = await deferred.process(
+                base, manager, messages, event, args, kwargs
+            )
+        else:
+            result = await base(manager, messages, *args, **kwargs)
         if hooks and before != signature(result):
             for callback, mark in hooks:
                 try:
@@ -80,6 +110,10 @@ def uninstall(owner):
 
     listeners.pop(owner, None)
     if not listeners and wrapper is not None:
+        from . import deferred
+
+        runners.clear()
+        deferred.cancel_all()
         if ContextManager.process is wrapper:
             ContextManager.process = original
         # If another plugin wrapped ours, keep the chain intact. Listener set is empty.

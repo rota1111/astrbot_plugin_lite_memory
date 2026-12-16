@@ -124,6 +124,56 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen[0]['custom_extra_body']['max_output_tokens'],4096)
         self.assertEqual(provider.provider_config['custom_extra_body'],{'temperature':.8})
 
+    async def test_internal_requests_never_become_chat(self):
+        for text in ("<system_reminder>\n# CRON JOB CONTEXT\njob", "Generate a summary of our previous conversation history.\n<extra_instruction>test", "Our previous history conversation summary: abc"):
+            event=Event(text)
+            await self.plugin.observe(event)
+            await self.plugin.inject(event,SimpleNamespace(system_prompt=""))
+            await self.plugin.response(event,SimpleNamespace(completion_text="internal result"))
+        self.assertEqual(self.plugin.store.status()["messages"],0)
+
+    async def test_async_summary_preserves_new_turns_and_checks_prefix(self):
+        from astrbot_plugin_lite_memory import compression,deferred
+        from astrbot.core.agent.context.manager import ContextManager
+        from astrbot.core.agent.context.config import ContextConfig
+        from astrbot.core.agent.message import Message
+        gate=asyncio.Event()
+        class Provider:
+            provider_config={}
+            async def text_chat(self,**kwargs):
+                await gate.wait()
+                return SimpleNamespace(role="assistant",completion_text="condensed")
+        self.plugin.config["automatic_jobs"]=True
+        compression.install(self.plugin,self.plugin._compressed,self.plugin._compression_boundary)
+        self.plugin.bridge_installed=True
+        event=Event()
+        await self.plugin.observe(event)
+        await self.plugin.agent_begin(event,None)
+        manager=ContextManager(ContextConfig(max_context_tokens=1000,llm_compress_provider=Provider()))
+        messages=[Message(role="system",content="persona"),Message(role="user",content="old"),Message(role="assistant",content="answer"),Message(role="user",content="current")]
+        with patch.object(manager.token_counter,"count_tokens",side_effect=lambda msgs,usage=0:usage or len(msgs)*20):
+            for mismatch in (True,False):
+                result=await asyncio.wait_for(manager.process(messages,850),1)
+                self.assertIs(result,messages)
+                self.assertEqual(self.plugin.store.status()["queued"],0)
+                job=next(iter(deferred.jobs.values()))
+                gate.set()
+                self.assertIsNotNone(await job.task)
+                current=list(messages)+[Message(role="assistant",content="new reply"),Message(role="user",content="follow up")]
+                if mismatch: current[1]=Message(role="user",content="different")
+                result=await manager.process(current,100)
+                if mismatch:
+                    self.assertIs(result,current)
+                    gate.clear()
+                else:
+                    self.assertIn("condensed",result[1].content)
+                    self.assertEqual(result[-3:],current[-3:])
+                    self.assertEqual(self.plugin.store.status()["queued"],1)
+            result=await asyncio.wait_for(manager.process(messages,960),1)
+            self.assertEqual(result[-1].content,"current")
+            self.assertNotIn(messages[1],result)
+        await self.plugin.agent_done(event,None,None)
+
     async def test_real_turn_truncation_scoped_bridge_and_restore(self):
         from astrbot_plugin_lite_memory import compression
         from astrbot.core.agent.context.manager import ContextManager
