@@ -97,7 +97,7 @@ class Engine:
         self.store, self.call_model, self.config = store, call_model, config
         self.lock = asyncio.Lock()
 
-    async def run(self, task="extract", *, manual=False, now=None):
+    async def run(self, task="extract", *, manual=False, now=None, owner=None):
         if task in ("weekly", "promote"):
             return {
                 "batches": 0,
@@ -112,7 +112,7 @@ class Engine:
         async with self.lock:
             await asyncio.to_thread(self.store.maintain, now)
             if manual:
-                await asyncio.to_thread(self.store.enqueue)
+                await asyncio.to_thread(self.store.enqueue, owner=owner)
             result = {"batches": 0, "memories": 0}
             for _ in range(int(self.config.get("max_batches_per_run", 8))):
                 rows, revision = await asyncio.to_thread(
@@ -120,6 +120,7 @@ class Engine:
                     "extract",
                     None,
                     int(self.config.get("batch_input_chars", 12000)),
+                    owner=owner,
                 )
                 if not rows:
                     break

@@ -1,6 +1,6 @@
 {
   "enabled": {
-    "description": "启用全局共享记忆",
+    "description": "启用按用户隔离记忆",
     "type": "bool",
     "default": true
   },

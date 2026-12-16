@@ -131,6 +131,85 @@ class Store(Growth):
         self._migrate(path)
         self.db.executescript(SCHEMA)
         self._normalize_subjects(path)
+        self._scope_users()
+
+    def _scope_users(self):
+        with self.tx() as db:
+            if any(r[1] == "owner" for r in db.execute("PRAGMA table_info(messages)")):
+                return
+            db.execute("ALTER TABLE messages ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+            db.execute("UPDATE messages SET owner=subject WHERE role='user'")
+            db.execute(
+                "CREATE INDEX messages_owner ON messages(owner,processed,eligible,occurred)"
+            )
+            # Private origins must match an observed sender. Group replies need
+            # an exact triggering event. Never guess from message adjacency.
+            private = {
+                r[0]: r[1]
+                for r in db.execute(
+                    "SELECT session, subject FROM messages WHERE role='user' GROUP BY session HAVING count(DISTINCT subject)=1"
+                )
+                if r[0] == r[1].replace(":user:", ":FriendMessage:", 1)
+                and ":user:" in r[1]
+            }
+            for r in db.execute(
+                "SELECT id,event_key,session FROM messages WHERE role='bot'"
+            ).fetchall():
+                key, sep, _ = r["event_key"].rpartition(":bot:")
+                owners = (
+                    {
+                        x[0]
+                        for x in db.execute(
+                            "SELECT owner FROM messages WHERE role='user' AND session=? AND event_key IN (?,?)",
+                            (r["session"], key, key + ":chunk:0"),
+                        )
+                    }
+                    if sep
+                    else set()
+                )
+                if r["session"] in private:
+                    owners.add(private[r["session"]])
+                if len(owners) == 1:
+                    db.execute(
+                        "UPDATE messages SET owner=? WHERE id=?",
+                        (owners.pop(), r["id"]),
+                    )
+            for table, links, fk in (
+                ("memories", "evidence", "memory_id"),
+                ("growth", "growth_sources", "growth_id"),
+            ):
+                for r in db.execute(
+                    f"SELECT * FROM {table} WHERE subject='bot'"
+                ).fetchall():
+                    owners = {
+                        x[0]
+                        for x in db.execute(
+                            f"SELECT m.owner FROM {links} e LEFT JOIN messages m ON m.id=e.message_id WHERE e.{fk}=?",
+                            (r["id"],),
+                        )
+                    }
+                    if len(owners) != 1 or not all(owners):
+                        continue
+                    owner = owners.pop()
+                    if table == "growth":
+                        db.execute(
+                            "UPDATE growth SET subject=? WHERE id=?", (owner, r["id"])
+                        )
+                        continue
+                    subject = "bot@" + owner
+                    fp = digest(subject + "|" + r["content"])
+                    db.execute(
+                        "UPDATE memories SET subject=?,fingerprint=? WHERE id=?",
+                        (subject, fp, r["id"]),
+                    )
+                    db.execute(
+                        "UPDATE memory_vectors SET fingerprint=? WHERE memory_id=? AND fingerprint=?",
+                        (fp, r["id"], r["fingerprint"]),
+                    )
+                    db.execute(
+                        "INSERT OR IGNORE INTO tombstones SELECT ?,created FROM tombstones WHERE fingerprint=?",
+                        (fp, r["fingerprint"]),
+                    )
 
     @contextmanager
     def tx(self):
@@ -156,7 +235,10 @@ class Store(Growth):
             "UPDATE meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision'"
         )
 
-    def capture(self, event_key, role, subject, name, session, content, now=None):
+    def capture(
+        self, event_key, role, subject, name, session, content, now=None, *, owner=None
+    ):
+        owner = subject if role == "user" else owner or ""
         if not content.strip():
             return None
         if len(content) > 3000:
@@ -170,13 +252,23 @@ class Store(Growth):
                     session,
                     content[i : i + 3000],
                     now,
+                    owner=owner,
                 )
                 first = first or source
             return first
         with self.tx() as db:
             cur = db.execute(
-                "INSERT OR IGNORE INTO messages(event_key,role,subject,name,session,occurred,content) VALUES(?,?,?,?,?,?,?)",
-                (event_key, role, subject, name, session, stamp(now), content[:12000]),
+                "INSERT OR IGNORE INTO messages(event_key,role,subject,name,session,occurred,content,owner) VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    event_key,
+                    role,
+                    subject,
+                    name,
+                    session,
+                    stamp(now),
+                    content[:12000],
+                    owner,
+                ),
             )
             if cur.rowcount:
                 db.execute(
@@ -188,12 +280,16 @@ class Store(Growth):
             ).fetchone()
             return row[0]
 
-    def pending(self, task="extract", cutoff=None, char_limit=12000):
+    def pending(self, task="extract", cutoff=None, char_limit=12000, *, owner=None):
         if task not in ("daily", "extract"):
             return [], self.revision()
         with self.lock:
             rows = self.db.execute(
-                "SELECT * FROM messages WHERE processed=0 AND blocked=0 AND eligible=1 ORDER BY occurred,id LIMIT 100"
+                """SELECT * FROM messages WHERE processed=0 AND blocked=0 AND eligible=1 AND owner<>''
+                AND owner=coalesce(?,(SELECT owner FROM messages WHERE processed=0 AND blocked=0
+                AND eligible=1 AND owner<>'' ORDER BY occurred,id LIMIT 1))
+                ORDER BY occurred,id LIMIT 100""",
+                (owner,),
             ).fetchall()
             result = []
             chars = 0
@@ -335,13 +431,16 @@ class Store(Growth):
                 "SELECT coalesce(max(id),0) FROM messages WHERE session=?", (session,)
             ).fetchone()[0]
 
-    def enqueue(self, session=None, boundary=None):
+    def enqueue(self, session=None, boundary=None, *, owner=None):
         with self.tx() as db:
-            sql = "UPDATE messages SET eligible=1 WHERE processed=0 AND blocked=0"
+            sql = "UPDATE messages SET eligible=1 WHERE processed=0 AND blocked=0 AND owner<>''"
             args = []
             if session is not None:
                 sql += " AND session=? AND id<=?"
                 args = [session, boundary]
+            if owner is not None:
+                sql += " AND owner=?"
+                args.append(owner)
             return db.execute(sql, args).rowcount
 
     def _decay(self, row, now):
@@ -636,6 +735,10 @@ class Store(Growth):
                 raise ValueError("记忆已修改，稍后重新整理")
             if db.execute("SELECT 1 FROM jobs WHERE job_key=?", (key,)).fetchone():
                 return 0
+            owners = {r["owner"] for r in rows}
+            if len(owners) != 1 or not all(owners):
+                raise ValueError("提炼必须限定单一用户")
+            owner = owners.pop()
             available = {r["id"]: r for r in rows}
             offered = {r["id"] for r in candidates}
             accepted = []
@@ -718,6 +821,8 @@ class Store(Growth):
                     )
                 ):
                     raise ValueError("长期记住需要用户明确原话")
+                if subject == "bot":
+                    subject = "bot@" + owner
                 accepted.append(
                     (proposal, content.strip(), subject, kind, evidence, old, due)
                 )
@@ -828,6 +933,15 @@ class Store(Growth):
                 "DELETE FROM evidence WHERE memory_id=?", [(i,) for i in seen]
             )
 
+    def can_edit(self, mid, subject):
+        with self.lock:
+            return (
+                self.db.execute(
+                    "SELECT 1 FROM memories WHERE id=? AND subject=?", (mid, subject)
+                ).fetchone()
+                is not None
+            )
+
     def manual(
         self,
         subject,
@@ -844,7 +958,7 @@ class Store(Growth):
                 row = self.db.execute(
                     "SELECT subject,pinned,kind FROM memories WHERE id=?", (replace_id,)
                 ).fetchone()
-                if not row:
+                if not row or row["subject"] != subject:
                     raise ValueError("记忆编号不存在")
                 subject = row[0]
                 pinned = bool(row["pinned"])
@@ -869,10 +983,11 @@ class Store(Growth):
             self.bump()
             return mid
 
-    def forget(self, mid):
+    def forget(self, mid, *, subject=None):
         with self.tx():
             if not self.db.execute(
-                "SELECT 1 FROM memories WHERE id=?", (mid,)
+                "SELECT 1 FROM memories WHERE id=? AND (? IS NULL OR subject IN (?,?))",
+                (mid, subject, subject, "bot@" + (subject or "")),
             ).fetchone():
                 raise ValueError("记忆编号不存在")
             self._invalidate(mid, "forgotten", True)
@@ -919,7 +1034,9 @@ class Store(Growth):
             )
             return promoted
 
-    def search(self, query, *, limit=6, historical=False, raw=False, now=None):
+    def search(
+        self, query, *, limit=6, historical=False, raw=False, now=None, subject=None
+    ):
         if not raw:
             raise ValueError("中长期记忆请使用语义检索；本接口仅查询原话")
         query_terms = terms(query)
@@ -930,8 +1047,8 @@ class Store(Growth):
             return [
                 dict(r)
                 for r in self.db.execute(
-                    "SELECT m.*,bm25(message_fts) AS rank FROM message_fts JOIN messages m ON m.id=message_fts.rowid WHERE message_fts MATCH ? AND m.blocked=0 ORDER BY rank LIMIT ?",
-                    (expression, min(limit, 10)),
+                    "SELECT m.*,bm25(message_fts) AS rank FROM message_fts JOIN messages m ON m.id=message_fts.rowid WHERE message_fts MATCH ? AND m.blocked=0 AND (? IS NULL OR m.owner=?) ORDER BY rank LIMIT ?",
+                    (expression, subject, subject, min(limit, 10)),
                 )
             ]
 
@@ -990,7 +1107,10 @@ class Store(Growth):
                 "SELECT m.*,v.fingerprint AS indexed_fingerprint FROM memories m LEFT JOIN memory_vectors v ON v.memory_id=m.id AND v.namespace=?",
                 (space,),
             ):
-                if subject and row["subject"] != subject:
+                if subject is not None and row["subject"] not in (
+                    subject,
+                    "bot@" + subject,
+                ):
                     continue
                 if not self._readable(row, now, historical):
                     continue
@@ -1016,7 +1136,10 @@ class Store(Growth):
                 "SELECT m.*,v.vector FROM memories m JOIN memory_vectors v ON m.id=v.memory_id AND m.fingerprint=v.fingerprint WHERE v.namespace=?",
                 (space,),
             ):
-                if subject and row["subject"] != subject:
+                if subject is not None and row["subject"] not in (
+                    subject,
+                    "bot@" + subject,
+                ):
                     continue
                 if not self._readable(row, now, historical):
                     continue

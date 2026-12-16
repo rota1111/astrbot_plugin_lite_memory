@@ -25,7 +25,14 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         key = str(self.now)
         a = self.s.capture(key, "user", "alice", "A", "chat", "别解释太长", self.now)
         b = self.s.capture(
-            key + "b", "bot", "bot", "B", "chat", "我再解释一下", self.now
+            key + "b",
+            "bot",
+            "bot",
+            "B",
+            "chat",
+            "我再解释一下",
+            self.now,
+            owner="alice",
         )
 
         async def model(prompt, system):
@@ -69,7 +76,8 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, 3)
         self.assertIn("简短", self.s.growth_text("alice", self.now))
         self.assertNotIn("简短", self.s.growth_text("bob", self.now))
-        self.assertIn("过度解释", self.s.growth_text("bob", self.now))
+        self.assertIn("过度解释", self.s.growth_text("alice", self.now))
+        self.assertFalse(self.s.growth_text("bob", self.now))
         self.assertEqual(self.s.panel_detail("self", 2)["source_count"], 6)
         self.assertFalse(self.s.growth_text("alice", self.now + timedelta(days=600)))
         await self.batch("weaken")
@@ -82,3 +90,30 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         await self.batch("new", bad=True)
         self.assertFalse(self.s.growth_rows(self.now))
         self.assertEqual(self.s.status()["queued"], 0)
+
+    async def test_group_extraction_separates_users(self):
+        for user in ("alice", "bob"):
+            self.s.capture(user, "user", user, user, "group", "同一个问题")
+            self.s.capture(
+                user + ":bot:x", "bot", "bot", "B", "group", "同一个回答", owner=user
+            )
+        self.s.enqueue()
+        rows, rev = self.s.pending()
+        self.assertEqual([r["owner"] for r in rows], ["alice", "alice"])
+        self.s.commit_batch(
+            "extract",
+            rows,
+            [
+                {
+                    "subject": "bot",
+                    "kind": "agreement",
+                    "content": "给甲的承诺",
+                    "evidence": [{"id": rows[1]["id"], "quote": "同一个回答"}],
+                }
+            ],
+            rev,
+        )
+        self.assertEqual(self.s.index_coverage("test", subject="alice"), (1, 0))
+        self.assertEqual(self.s.index_coverage("test", subject="bob"), (0, 0))
+        self.assertEqual([r["owner"] for r in self.s.pending()[0]], ["bob", "bob"])
+        self.assertEqual(len(self.s.search("回答", raw=True, subject="bob")), 1)

@@ -52,11 +52,26 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         await self.plugin.inject(Event('晚饭吃什么',session='qq:FriendMessage:new',mid='2'),req)
         self.assertIn('不吃香菜',req.system_prompt);self.assertEqual(req.contexts,[])
 
+    async def test_other_user_cannot_recall_or_change_memory(self):
+        await self.remember()
+        await self.plugin.semantic.index()
+        event = Event("晚饭吃什么", mid="other")
+        event.get_sender_id = lambda: "2"
+        req = SimpleNamespace(system_prompt="")
+        await self.plugin.inject(event, req)
+        self.assertNotIn("香菜", req.system_prompt)
+        self.assertNotIn("香菜", await self.plugin.recall(event, "饮食", True))
+        self.assertEqual(await self.plugin.sources(event, "香菜"), "[]")
+        for cmd in ("forget 1", "edit 1 新内容"):
+            event.text = "/memory " + cmd
+            _ = [x async for x in self.plugin._command(event)]
+        self.assertIn("不吃香菜", await self.plugin.recall(Event(), "饮食"))
+
     async def test_topic_switch_keeps_history_out_of_automatic_search(self):
         req = SimpleNamespace(system_prompt="", contexts=[{"role": "user", "content": "想学日语"}])
         with patch.object(self.plugin.semantic, "search", return_value=[]) as search:
             await self.plugin.inject(Event("晚饭吃什么"), req)
-            search.assert_awaited_once_with("晚饭吃什么", limit=6)
+            search.assert_awaited_once_with("晚饭吃什么", subject="qq:user:1", limit=6)
         self.assertEqual(req.contexts, [{"role": "user", "content": "想学日语"}])
 
     async def test_injection_and_tool_persist_candidates_without_credit(self):
