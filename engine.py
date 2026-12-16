@@ -29,13 +29,13 @@ Bot记忆只能记录它确实表达的观点或承诺，不能仅凭它声称�
 """
 
 
+# Gemini can reject nested maxItems as too complex. Enforce limits locally.
 EXTRACTION_SCHEMA = {
     "type": "object",
     "properties": {
         "reflections": REFLECTIONS,
         "memories": {
             "type": "array",
-            "maxItems": 16,
             "items": {
                 "type": "object",
                 "properties": {
@@ -63,7 +63,6 @@ EXTRACTION_SCHEMA = {
                     "evidence": {
                         "type": "array",
                         "minItems": 1,
-                        "maxItems": 4,
                         "items": {
                             "type": "object",
                             "properties": {

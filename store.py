@@ -744,6 +744,8 @@ class Store(Growth):
             accepted = []
             targets_seen = set()
             # Validate the ENTIRE response before writing anything or checkpointing.
+            if len(proposals) > 16:
+                raise ValueError("单批记忆超过16条")
             for proposal in proposals:
                 if not isinstance(proposal, dict):
                     raise ValueError("记忆格式错误")
@@ -760,6 +762,7 @@ class Store(Growth):
                     or not isinstance(subject, str)
                     or kind not in KINDS
                     or not isinstance(refs, list)
+                    or len(refs) > 4
                     or not refs
                 ):
                     raise ValueError("记忆内容、人物或证据无效")

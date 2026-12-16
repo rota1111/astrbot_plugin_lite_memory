@@ -115,6 +115,20 @@ class StoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):self.s.commit_batch('extract',rows,[p],rev,NOW+timedelta(days=1),self.s.candidates({'qq:user:1'}))
         self.assertEqual(self.row()['strength'],50)
 
+    def test_local_limits_for_gemini_schema(self):
+        import json
+        from engine import EXTRACTION_SCHEMA
+        self.assertNotIn('"maxItems"', json.dumps(EXTRACTION_SCHEMA))
+        sid = self.source()
+        self.s.enqueue()
+        rows, rev = self.s.pending()
+        ref = {"id": sid, "quote": "我不吃香菜"}
+        proposal = {"content": "不吃香菜", "subject": "qq:user:1", "evidence": [ref]}
+        for batch in ([proposal] * 17, [dict(proposal, evidence=[ref] * 5)]):
+            with self.assertRaises(ValueError):
+                self.s.commit_batch("extract", rows, batch, rev, NOW)
+        self.assertEqual(len(self.s.pending()[0]), 1)
+
     def test_partial_invalid_batch_rolls_back_and_stays_pending(self):
         sid=self.source();self.s.enqueue();rows,rev=self.s.pending()
         good={'content':'不吃香菜','subject':'qq:user:1','kind':'preference','evidence':[{'id':sid,'quote':'我不吃香菜'}]}

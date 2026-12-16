@@ -23,7 +23,6 @@ interaction只引用该用户本人明确反馈。不要猜测沉默、玩笑或
 """
 REFLECTIONS = {
     "type": "array",
-    "maxItems": 3,
     "items": {
         "type": "object",
         "properties": {
@@ -35,7 +34,6 @@ REFLECTIONS = {
             "evidence": {
                 "type": "array",
                 "minItems": 1,
-                "maxItems": 4,
                 "items": {
                     "type": "object",
                     "properties": {
