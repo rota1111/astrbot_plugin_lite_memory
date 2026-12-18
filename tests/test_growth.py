@@ -20,7 +20,7 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         self.now = datetime.now(UTC)
         self.calls = 0
 
-    async def batch(self, action, bad=False):
+    async def batch(self, action, bad=False, basis="inferred", solo=False):
         self.now += timedelta(hours=1)
         key = str(self.now)
         a = self.s.capture(key, "user", "alice", "A", "chat", "别解释太长", self.now)
@@ -44,6 +44,7 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
                     "layer": "interaction",
                     "subject": "bob" if bad else "alice",
                     "action": action,
+                    "basis": basis,
                     "content": "偏好简短交流",
                     "growth_id": 1,
                     "evidence": [ref],
@@ -52,11 +53,12 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
                     "layer": "self",
                     "subject": "bot",
                     "action": action,
+                    "basis": basis,
                     "content": "有时过度解释",
                     "growth_id": 2,
                     "evidence": [ref]
                     if bad
-                    else [ref, {"id": b, "quote": "我再解释一下"}],
+                    else ([] if solo else [ref]) + [{"id": b, "quote": "我再解释一下"}],
                 },
             ]
             return SimpleNamespace(
@@ -64,6 +66,29 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
             )
 
         await Engine(self.s, model, {}).run(manual=True, now=self.now)
+
+    async def test_bot_only_cannot_claim_explicit_feedback(self):
+        await self.batch("new", basis="explicit", solo=True)
+        rows = {r["layer"]: r for r in self.s.growth_rows(self.now)}
+        self.assertEqual(rows["self"]["basis"], "inferred")
+        self.assertEqual(rows["self"]["strength"], 20)
+        self.assertEqual(rows["interaction"]["strength"], 50)
+        self.assertNotIn("过度解释", self.s.growth_text("alice", self.now))
+        await self.batch("support", solo=True)
+        await self.batch("support", solo=True)
+        self.assertIn("过度解释", self.s.growth_text("alice", self.now))
+
+    async def test_explicit_feedback_and_daily_decay(self):
+        await self.batch("new", basis="explicit")
+        text = self.s.growth_text("alice", self.now + timedelta(hours=23))
+        self.assertIn("过度解释", text)
+        self.assertIn("简短", text)
+        self.assertFalse(self.s.growth_text("alice", self.now + timedelta(days=1)))
+        await self.batch("support")
+        await self.batch("weaken")
+        self.assertEqual(
+            sorted(r["strength"] for r in self.s.growth_rows(self.now)), [35, 45]
+        )
 
     async def test_scope_decay_and_feedback(self):
         await self.batch("new")

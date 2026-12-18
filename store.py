@@ -131,6 +131,13 @@ class Store(Growth):
         self._migrate(path)
         self.db.executescript(SCHEMA)
         self._normalize_subjects(path)
+        with self.tx() as db:
+            if not any(
+                r[1] == "basis" for r in db.execute("PRAGMA table_info(growth)")
+            ):
+                db.execute(
+                    "ALTER TABLE growth ADD COLUMN basis TEXT NOT NULL DEFAULT 'legacy'"
+                )
         self._scope_users()
 
     def _scope_users(self):

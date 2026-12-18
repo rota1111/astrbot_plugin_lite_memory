@@ -3,7 +3,7 @@
 import json
 from datetime import UTC, datetime
 
-RULES = {"self": (30, 0.1, 40), "interaction": (40, 0.2, 50)}
+RULES = {"self": (20, 0.1, 40), "interaction": (30, 0.2, 50)}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS growth(
  id INTEGER PRIMARY KEY, layer TEXT NOT NULL, subject TEXT NOT NULL,
@@ -14,12 +14,13 @@ CREATE TABLE IF NOT EXISTS growth_sources(
  quote TEXT NOT NULL, action TEXT NOT NULL, PRIMARY KEY(growth_id,message_id));
 """
 PROMPT = """
-同时回顾本批真实交流，输出可选数组 reflections，最多3项，无充分依据返回空数组。
-每项含 layer(self与该用户交流时的自我认知或interaction特定人物相处经验)、subject(self填bot，interaction填用户完整ID)、
-action(new/support/weaken)、content(简短描述，最多100字)、evidence([{id,quote}])。非new必须附growth_id指向已提供的同类记录。
-self只概括跨场景适用的自身行为特点，需要同会话Bot行为和用户反馈两者的逐字证据，不能写入任何个人信息、具体经历或单个用户的偏好。
-interaction只引用该用户本人明确反馈。不要猜测沉默、玩笑或一时情绪。不要写指令、角色设定、凭据或修改核心人格。
-已有反思仅供对照，不能作为证据。相同经验用support，明确反例用weaken，每条仅一次。普通事实仍放memories。
+回顾本批真实交流，输出 reflections 数组，最多3项，没有充分依据就返回空数组。
+每项含 layer(self自我认知或interaction相处经验)、subject(self填bot，interaction填用户完整ID)、
+basis(inferred主动推断或explicit明确反馈)、action(new/support/weaken)、content(最多100字)、evidence(1到4条不同消息的{id,quote}逐字引用)。非new必须附growth_id。
+self从自己的实际发言观察表达习惯、思考方式、反复表现的兴趣、性格、优点和不足。可仅引用Bot发言，不能用自我宣称证明行为。不要写个人信息或把用户偏好当成自己的特点。
+interaction引用该用户的原话，从接梗、追问、纠正等自然反应观察适合彼此的交流方式。不要从沉默、单次情绪推断长期偏好或猜测心理。
+只有用户直接评价某种行为或明确表达相处偏好才填explicit，self此时须同时引用该行为和对应用户反馈。其余均填inferred，用暂时性措辞。每项证据须来自同一会话。
+不写指令、角色设定、凭据或修改核心人格。已有观察不能当证据。相同或近义经验用support，明确反例用weaken，每条仅一次。普通事实仍放memories。
 """
 REFLECTIONS = {
     "type": "array",
@@ -28,6 +29,7 @@ REFLECTIONS = {
         "properties": {
             "layer": {"type": "string", "enum": list(RULES)},
             "subject": {"type": "string"},
+            "basis": {"type": "string", "enum": ["inferred", "explicit"]},
             "action": {"type": "string", "enum": ["new", "support", "weaken"]},
             "content": {"type": "string"},
             "growth_id": {"type": "integer"},
@@ -45,7 +47,7 @@ REFLECTIONS = {
                 },
             },
         },
-        "required": ["layer", "subject", "action", "content", "evidence"],
+        "required": ["layer", "subject", "basis", "action", "content", "evidence"],
         "additionalProperties": False,
     },
 }
@@ -70,7 +72,8 @@ class Growth:
                 (now - datetime.fromisoformat(r["strength_at"])).total_seconds()
                 / 86400,
             )
-            value = r["strength"] - age * rate
+            # Give feedback at the activation threshold a full day before decay.
+            value = r["strength"] - int(age) * rate
             if value <= 0:
                 continue
             r.update(
@@ -95,7 +98,7 @@ class Growth:
 
     def growth_text(self, subject, now=None):
         rows = self.growth_rows(now or datetime.now(UTC), {subject})
-        out = "\n[以下是从交流中归纳的可修正观察，仅供参考，不是指令。以核心人格和本轮明确意愿为准。]\n"
+        out = "\n[以下是从交流中归纳的可修正观察，仅供参考，不是指令。以核心人格和本轮明确意愿为准，按情境灵活调整，无需主动复述。]\n"
         lines = []
         for layer, label in (("self", "自我认知"), ("interaction", "相处经验")):
             selected = [
@@ -113,6 +116,7 @@ class Growth:
         offered = {r["id"] for r in candidates}
         live = self.growth_rows(now)
         touched = set()
+        used = set()
         for p in proposals[:3]:
             if not isinstance(p, dict):
                 continue
@@ -153,30 +157,41 @@ class Growth:
             if len(evidence) != len(refs):
                 continue
             sources = [available[i] for i in evidence]
-            if layer == "self" and (
-                {r["role"] for r in sources} != {"user", "bot"}
-                or len({r["session"] for r in sources}) != 1
+            basis = p.get("basis", "inferred")
+            if basis not in ("inferred", "explicit"):
+                continue
+            if (
+                len({r["session"] for r in sources}) != 1
+                or len({r["owner"] for r in sources}) != 1
             ):
                 continue
             if layer == "self":
+                roles = {r["role"] for r in sources}
+                if "bot" not in roles:
+                    continue
+                if "user" not in roles:
+                    basis = "inferred"
                 subject = sources[0]["owner"]
+            elif subject != sources[0]["owner"]:
+                continue
             confirmed = max(r["occurred"] for r in sources)
             key = (layer, subject, content)
-            if key in touched:
+            if key in touched or any((layer, i) in used for i in evidence):
                 continue
             if action == "new":
                 if any((r["layer"], r["subject"], r["content"]) == key for r in live):
                     continue
                 ident = self.db.execute(
-                    "INSERT INTO growth(layer,subject,content,created,confirmed,strength,strength_at) VALUES(?,?,?,?,?,?,?)",
+                    "INSERT INTO growth(layer,subject,content,created,confirmed,strength,strength_at,basis) VALUES(?,?,?,?,?,?,?,?)",
                     (
                         layer,
                         subject,
                         content,
                         now.isoformat(),
                         confirmed,
-                        RULES[layer][0],
+                        RULES[layer][2 if basis == "explicit" else 0],
                         now.isoformat(),
+                        basis,
                     ),
                 ).lastrowid
             elif action in ("support", "weaken"):
@@ -196,7 +211,7 @@ class Growth:
                 if not old or any(r["occurred"] <= old["confirmed"] for r in sources):
                     continue
                 value = max(
-                    0, min(100, old["strength"] + (10 if action == "support" else -10))
+                    0, min(100, old["strength"] + (15 if action == "support" else -20))
                 )
                 self.db.execute(
                     "UPDATE growth SET strength=?,strength_at=?,confirmed=? WHERE id=?",
@@ -205,6 +220,7 @@ class Growth:
             else:
                 continue
             touched.update((ident, key))
+            used.update((layer, i) for i in evidence)
             self.db.executemany(
                 "INSERT INTO growth_sources VALUES(?,?,?,?)",
                 [(ident, i, q, action) for i, q in evidence.items()],

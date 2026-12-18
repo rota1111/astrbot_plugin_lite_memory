@@ -19,8 +19,8 @@
 <button class="metric" role="tab" aria-selected="true" data-layer="short"><span>短期记忆</span><strong id="count-short">—</strong><small>保存的原始对话</small></button>
 <button class="metric" role="tab" aria-selected="false" data-layer="mid"><span>中期记忆</span><strong id="count-mid">—</strong><small>近期事实与待延续的事情</small></button>
 <button class="metric" role="tab" aria-selected="false" data-layer="long"><span>长期记忆</span><strong id="count-long">—</strong><small>已巩固的偏好、背景和经历</small></button>
-<button class="metric" role="tab" aria-selected="false" data-layer="self"><span>自我认知</span><strong id="count-self">—</strong><small>按用户隔离 · 40 分生效</small></button>
-<button class="metric" role="tab" aria-selected="false" data-layer="interaction"><span>相处经验</span><strong id="count-interaction">—</strong><small>按人物区分 · 50 分生效</small></button>
+<button class="metric" role="tab" aria-selected="false" data-layer="self"><span>自我认知</span><strong id="count-self">—</strong><small>推断 20 · 反馈 40 · 40 分生效</small></button>
+<button class="metric" role="tab" aria-selected="false" data-layer="interaction"><span>相处经验</span><strong id="count-interaction">—</strong><small>推断 30 · 反馈 50 · 50 分生效</small></button>
 </nav>
 <div class="health" id="health" aria-live="polite"><span>正在连接后台…</span></div>
 <section class="panel" aria-label="记忆列表">
@@ -108,7 +108,7 @@ async function showDetail(id){
   const data=await api('detail',{layer:selected,id});if(requestId!==detailSequence||!$('detail').open)return;
   const record=data.record;const body=$('detail-body');body.replaceChildren();
   const heading=el('h3',selected==='short'?'原始内容':'记忆内容');body.append(heading,el('div',record.content,'full-text'));
-  const meta=el('dl');const fields=[['人物',record.subject],['会话',record.session],['状态',labels[record.state]||(record.blocked?'已屏蔽':record.processed?'已整理':record.eligible?'已入队':'待触发整理')],['记录时间',time(record.occurred||record.created)],['最近证据',record.confirmed?time(record.confirmed):undefined],['强度',record.strength===undefined?undefined:record.pinned?'永久记住':Number(record.strength).toFixed(2)],['每天衰减',record.decay_per_day],['到期时间',record.expires?time(record.expires):undefined],['属性',record.slot||undefined]];
+  const meta=el('dl');const fields=[['人物',record.subject],['会话',record.session],['状态',labels[record.state]||(record.blocked?'已屏蔽':record.processed?'已整理':record.eligible?'已入队':'待触发整理')],['记录时间',time(record.occurred||record.created)],['最近证据',record.confirmed?time(record.confirmed):undefined],['强度',record.strength===undefined?undefined:record.pinned?'永久记住':Number(record.strength).toFixed(2)],['初始依据',({inferred:'主动推断',explicit:'明确反馈',legacy:'历史记录'})[record.basis]],['每天衰减',record.decay_per_day],['到期时间',record.expires?time(record.expires):undefined],['属性',record.slot||undefined]];
   for(const [key,value] of fields){if(value!==undefined)meta.append(el('dt',key),el('dd',value));}body.append(meta);
   if(selected!=='short'){
    body.append(el('h3',`原话证据（${data.source_count||0} 条）`));
